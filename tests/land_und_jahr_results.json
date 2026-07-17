@@ -1,0 +1,571 @@
+{
+  "Agentenpoker.txt": {
+    "year": "1980",
+    "countries": [
+      "vereinigte",
+      "staaten",
+      "von",
+      "amerika"
+    ],
+    "country_keys": [
+      "united states of america",
+      "von",
+      "staaten",
+      "vereinigte"
+    ],
+    "info_line": "comedy, vereinigte staaten von amerika 1980",
+    "description_meta_line": "Comedy, Vereinigte Staaten Von Amerika 1980, R: Ronald Neame"
+  },
+  "Alles muss raus.txt": {
+    "year": "2010",
+    "countries": [
+      "vereinigte",
+      "staaten",
+      "von",
+      "amerika"
+    ],
+    "country_keys": [
+      "united states of america",
+      "von",
+      "staaten",
+      "vereinigte"
+    ],
+    "info_line": "",
+    "description_meta_line": "Tragikomödie, Vereinigte Staaten Von Amerika 2010, R: Dan Rush"
+  },
+  "Aschenputtel.txt": {
+    "year": "2010",
+    "countries": [
+      "deutschland",
+      "österreich"
+    ],
+    "country_keys": [
+      "austria",
+      "germany"
+    ],
+    "info_line": "Frei nach dem Märchen der Brüder Grimm",
+    "description_meta_line": "Märchenfilm, Deutschland / Österreich 2010"
+  },
+  "Bigger Than Life.txt": {
+    "year": "2018",
+    "countries": [
+      "deutschland",
+      "italien",
+      "mazedonien"
+    ],
+    "country_keys": [
+      "north macedonia",
+      "germany",
+      "italy"
+    ],
+    "info_line": "Kurzfilm, Deutschland/Italien/Mazedonien 2018",
+    "description_meta_line": "Essayfilm, Deutschland / Italien / Mazedonien 2018"
+  },
+  "Bis dass der Mord uns scheidet.txt": {
+    "year": "2003",
+    "countries": [
+      "f"
+    ],
+    "country_keys": [
+      "france"
+    ],
+    "info_line": "Thriller F/2003",
+    "description_meta_line": "Frankreich, 2003"
+  },
+  "Brotherhood - Wenn Brüder aufeinander schießen.txt": {
+    "year": "1950",
+    "countries": [
+      "korea"
+    ],
+    "country_keys": [
+      "south korea"
+    ],
+    "info_line": "",
+    "description_meta_line": "Korea, 1950: Der junge Draufgängertyp Jin-tae ist nach dem Tod des Vaters das Oberhaupt der Familie, die sich mit einer kleinen Garküche über Wasser hält. Die Familie ist arm, macht aber das Beste aus der Situation. Um seinem begabten und sensiblen kleinen Bruder Jin-seok das Studium zu ermöglichen, hat Jin-tae die Schule aufgegeben und arbeitet als Schuhputzer. Jin-tae will demnächst seine Verlobte Young-shin heiraten, doch mit dem Ausbruch des Koreakriegs werden die beiden Brüder zwangsrekrutiert ..."
+  },
+  "Camilla Läckberg Mord in Fjällbacka - Tödliches Klassentreffen.txt": {
+    "year": "2013",
+    "countries": [
+      "schweden"
+    ],
+    "country_keys": [
+      "sweden"
+    ],
+    "info_line": "Tödliches Klassentreffen",
+    "description_meta_line": "Krimireihe, Schweden 2013"
+  },
+  "Cavalleria rusticana.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "Melodram in einem Akt von Pietro Mascagni",
+    "description_meta_line": "Zum ersten Mal stand bei den Osterfestspielen Salzburg 2015 die veristische Oper \"Cavalleria rusticana\" von Pietro Mascagni mit Startenor Jonas Kaufmann auf dem Spielplan."
+  },
+  "Charlie & Carl.txt": {
+    "year": "2011",
+    "countries": [
+      "deutschland"
+    ],
+    "country_keys": [
+      "germany"
+    ],
+    "info_line": "Kurzfilm Deutschland 2011 - Kurzfilmnacht im Ersten",
+    "description_meta_line": ""
+  },
+  "Das Dorf der Verdammten.txt": {
+    "year": "1995",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "Horrorfilm USA/1995",
+    "description_meta_line": "Horrorfilm, USA 1995"
+  },
+  "Das Haus der Lerchen.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": "Die Avakians sind eine reiche armenische Familie. Während Aram, ein alteingesessener Großgrundbesitzer, in einer türkischen Kleinstadt lebt, hat sich sein Bruder Assadour als erfolgreicher Arzt in Venedig niedergelassen. Die Brüder haben sich seit der Kindheit nicht gesehen, und so plant Assadour eine Reise in die türkische Heimat. Doch dazu kommt es nicht mehr, denn die politische Lage spitzt sich dramatisch zu. Seit die Jungtürken 1913 die Macht übernommen haben, müssen die Armenier als Sündenböcke für die Niederlage der türkischen Truppen gegen die russische Armee herhalten. ..."
+  },
+  "Das blaue Licht.txt": {
+    "year": "1976",
+    "countries": [
+      "ddr"
+    ],
+    "country_keys": [
+      "east germany"
+    ],
+    "info_line": "Spielfilm /DDR 1976",
+    "description_meta_line": ""
+  },
+  "Das dritte Ufer des Flusses.txt": {
+    "year": "2014",
+    "countries": [
+      "argentinien"
+    ],
+    "country_keys": [
+      "argentina"
+    ],
+    "info_line": "In der Reihe \"Die Welt aus erster Hand - Vier internationale",
+    "description_meta_line": "Familiendrama, Argentinien 2014"
+  },
+  "Das große Geheimnis.txt": {
+    "year": "2014",
+    "countries": [
+      "nl",
+      "b",
+      "lux"
+    ],
+    "country_keys": [
+      "netherlands",
+      "belgium",
+      "luxembourg"
+    ],
+    "info_line": "Spielfilm NL/B/LUX 2014 (Secrets of War) - ZUM HOLOCAUST-GEDENKTAG",
+    "description_meta_line": "Die Niederlande, 1943: Tuur und Lambert sind beste Freunde. Daran ändert sich zunächst wenig, als ihr Heimatdorf während des Zweiten Weltkriegs von den Deutschen besetzt wird. Eines Tages kommt die junge Maartje in die Schulklasse der beiden. Tuur und Maartje freunden sich an, und das Mädchen vertraut dem Jungen ein großes Geheimnis an. Der eifersüchtige Lambert, dessen Familie mit den Nazis zusammenarbeitet, trifft eine folgenschwere Entscheidung."
+  },
+  "Der Furchtlose.txt": {
+    "year": "1988",
+    "countries": [
+      "tschechische",
+      "republik",
+      "slowakei"
+    ],
+    "country_keys": [
+      "republik",
+      "tschechische",
+      "slovakia"
+    ],
+    "info_line": "Spielfilm Tschechische Republik/Slowakei 1988",
+    "description_meta_line": ""
+  },
+  "Der Junge und die Wildgänse.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": ""
+  },
+  "Der treue Johannes.txt": {
+    "year": "1987",
+    "countries": [
+      "brd",
+      "tschechoslowakei",
+      "österreich",
+      "italien"
+    ],
+    "country_keys": [
+      "austria",
+      "germany",
+      "czechoslovakia",
+      "italy"
+    ],
+    "info_line": "Frei nach einem Märchen der Brüder Grimm",
+    "description_meta_line": "Märchenfilm, BRD / Tschechoslowakei / Österreich / Italien 1987"
+  },
+  "Der zweite Mann.txt": {
+    "year": "2013",
+    "countries": [
+      "d"
+    ],
+    "country_keys": [
+      "germany"
+    ],
+    "info_line": "Mysterythriller D/2013",
+    "description_meta_line": ""
+  },
+  "Die Odyssee.txt": {
+    "year": "2021",
+    "countries": [
+      "frankreich",
+      "tschechische",
+      "republik",
+      "deutschland"
+    ],
+    "country_keys": [
+      "republik",
+      "germany",
+      "tschechische",
+      "france"
+    ],
+    "info_line": "Spielfilm Frankreich/Tschechische Republik/Deutschland 2021",
+    "description_meta_line": ""
+  },
+  "Die drei Königskinder.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": "Info: Gedreht wurde im Mai 2019 an märchenhaften Schauplätzen im Schwäbischen. ..."
+  },
+  "Die goldene Gans.txt": {
+    "year": "1964",
+    "countries": [
+      "ddr"
+    ],
+    "country_keys": [
+      "east germany"
+    ],
+    "info_line": "Spielfilm /DDR 1964",
+    "description_meta_line": ""
+  },
+  "Die totale Erinnerung - Total Recall.txt": {
+    "year": "1989",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "Science Fiction USA/1989",
+    "description_meta_line": "Es ist das Jahr 2075. Der Bauarbeiter Doug Quaid hat eigentlich alles, was zu einem bescheidenen Glück gehört: einen sicheren Job, eine schöne Wohnung und eine liebevolle Ehefrau namens Lori."
+  },
+  "Fast & Furious - Neues Modell. Originalteile..txt": {
+    "year": "2009",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "Actionfilm USA/2009",
+    "description_meta_line": "USA, 2009"
+  },
+  "Fast & Furious 8.txt": {
+    "year": "2017",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "",
+    "description_meta_line": "Actionfilm, USA 2017"
+  },
+  "Fritzi - Eine Wendewundergeschichte.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": "Leipzig, Sommer 1989: Die 12-jährige Fritzi freut sich auf die Sommerferien. Auch wenn ihre beste Freundin Sophie mit ihrer Mutter nach Ungarn fährt. Aber wenigstens kann Fritzi auf Sophies Hund Sputnik aufpassen und ein paar Wochen gehen ja schnell vorbei. Doch als die Schule wieder beginnt, kommt Sophie nicht wieder. Sie ist mit ihrer Mutter über die ungarische Grenze in den Westen geflohen. Fritzi will einfach nicht verstehen, dass sie ihre beste Freundin nun nicht mehr wiedersehen soll und außerdem muss sie Sophie doch ihren Hund zurückbringen. Und so macht sie sich auf, um Sputnik über die deutsch-deutsche Grenze zu schmuggeln. Die friedliche Revolution, die dazu führte, dass die Mauer zwischen der DDR und der BRD fiel, feiert in diesem Jahr ihren dreißigsten Jahrestag. Grund genug, die Geschichte aus der Perspektive eines Mädchens zu erzählen, das mit unschuldigem Blick auf all das schaute, was in der Welt vor ihrer Haustür vor sich ging. ..."
+  },
+  "Infam.txt": {
+    "year": "2011",
+    "countries": [
+      "-",
+      "zauberhafte",
+      "audrey",
+      "-",
+      "berlinale"
+    ],
+    "country_keys": [
+      "-",
+      "zauberhafte",
+      "audrey",
+      "berlinale"
+    ],
+    "info_line": "(The Children's Hour) - Zauberhafte Audrey - Berlinale 2011",
+    "description_meta_line": ""
+  },
+  "Jenseits der Angst.txt": {
+    "year": "2019",
+    "countries": [
+      "deutschland"
+    ],
+    "country_keys": [
+      "germany"
+    ],
+    "info_line": "Psychothriller, Deutschland 2019",
+    "description_meta_line": "Psychothriller, Deutschland 2019"
+  },
+  "Kingston Avenue.txt": {
+    "year": "2012",
+    "countries": [
+      "frankreich"
+    ],
+    "country_keys": [
+      "france"
+    ],
+    "info_line": "Kurzfilm Frankreich 2012",
+    "description_meta_line": ""
+  },
+  "Kronprinz Rudolfs letzte Liebe (Kurzfassung).txt": {
+    "year": "2006",
+    "countries": [
+      "österreich",
+      "deutschland",
+      "italien"
+    ],
+    "country_keys": [
+      "austria",
+      "germany",
+      "italy"
+    ],
+    "info_line": "Kronprinz Rudolfs letzte Liebe Spielfilm Österreich/Deutschland/Italien, 2006",
+    "description_meta_line": ""
+  },
+  "LOS BANDO - Die beste Band der Welt - Thilda & die beste Band der Welt.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "Thilda & die beste Band der Welt",
+    "description_meta_line": ""
+  },
+  "Le Weekend.txt": {
+    "year": "2013",
+    "countries": [
+      "großbritannien",
+      "frankreich"
+    ],
+    "country_keys": [
+      "france",
+      "united kingdom"
+    ],
+    "info_line": "Spielfilm Großbritannien Frankreich 2013 - Spätes Glück",
+    "description_meta_line": ""
+  },
+  "Lichter der Großstadt.txt": {
+    "year": "1931",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "Stummfilm USA 1931",
+    "description_meta_line": ""
+  },
+  "Los Ángeles.txt": {
+    "year": "2014",
+    "countries": [
+      "deutschland",
+      "mexiko"
+    ],
+    "country_keys": [
+      "mexico",
+      "germany"
+    ],
+    "info_line": "In der Reihe \"Die Welt aus erster Hand -",
+    "description_meta_line": "Familiendrama, Deutschland / Mexiko 2014"
+  },
+  "Next.txt": {
+    "year": "2007",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "",
+    "description_meta_line": "Actionfilm, USA 2007"
+  },
+  "Old Surehand.txt": {
+    "year": "1965",
+    "countries": [
+      "deutschland",
+      "jugoslawien"
+    ],
+    "country_keys": [
+      "germany",
+      "yugoslavia"
+    ],
+    "info_line": "Spielfilm, Deutschland/Jugoslawien 1965",
+    "description_meta_line": "Western, Deutschland / Jugoslawien 1965"
+  },
+  "Onneli und Anneli im Winter.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": ""
+  },
+  "Requiem für Frau J..txt": {
+    "year": "2017",
+    "countries": [
+      "bulgarien",
+      "mazedonien",
+      "frankreich",
+      "russland"
+    ],
+    "country_keys": [
+      "north macedonia",
+      "russia",
+      "bulgaria",
+      "france"
+    ],
+    "info_line": "Spielfilm, Serbien/Bulgarien/Mazedonien/Russland/",
+    "description_meta_line": "Gesellschaftsdrama, Bulgarien / Mazedonien / Frankreich / Russland 2017"
+  },
+  "Rosita.txt": {
+    "year": "1923",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "Stummfilm USA 1923",
+    "description_meta_line": ""
+  },
+  "Rotkäppchen (1962).txt": {
+    "year": "1962",
+    "countries": [],
+    "country_keys": [],
+    "info_line": "Spielfilm DEFA 1962",
+    "description_meta_line": ""
+  },
+  "Stage Beauty - Wechselspiel der Liebe - Stage Beauty.txt": {
+    "year": "2004",
+    "countries": [
+      "großbritannien",
+      "deutschland",
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america",
+      "germany",
+      "united kingdom"
+    ],
+    "info_line": "Stage Beauty FSK 12 Spielfilm Spielfilm Großbritannien/Deutschland/USA, 2004",
+    "description_meta_line": ""
+  },
+  "Star Trek Into Darkness.txt": {
+    "year": "2013",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "",
+    "description_meta_line": "Science-Fiction-Film, USA 2013"
+  },
+  "Terraferma - Feindesland.txt": {
+    "year": "2011",
+    "countries": [
+      "italien",
+      "frankreich"
+    ],
+    "country_keys": [
+      "italy",
+      "france"
+    ],
+    "info_line": "Spielfilm Spielfilm Italien / Frankreich 2011",
+    "description_meta_line": ""
+  },
+  "The Baxter - Geheiratet wird später - The Baxter.txt": {
+    "year": "2005",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "The Baxter Spielfilm Spielfilm USA, 2005",
+    "description_meta_line": ""
+  },
+  "Träume sind wie wilde Tiger.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": ""
+  },
+  "Unter Beobachtung.txt": {
+    "year": "2013",
+    "countries": [
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america"
+    ],
+    "info_line": "",
+    "description_meta_line": "Politthriller, USA 2013"
+  },
+  "Viva Zapata.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": "Die Bauern, Indianer und Landarbeiter Mexikos leben 1909 in großer Armut. Präsident Porfirio Diaz lässt die Ländereien beschlagnahmen und die Bauern von ihren Feldern vertreiben. Unter den Geflüchteten befinden sich Emiliano Zapata (Marlon Brando) und sein Bruder Eufemio (Anthony Quinn). Emiliano plant mit Freiheitskämpfer Pancho Villa, den verhassten Diktator zu stürzen. Der Reformator Francisco Madero soll das Präsidentenamt übernehmen. Emiliano wird verhaftet, kann aber mit Hilfe der Aufständischen wieder freikommen. Wenig später dankt Diaz ab, an seiner Stelle wird Madero neuer Präsident Mexikos. An der brutalen Unterdrückung der Bauern ändert sich dadurch nichts. Emiliano Zapata, vom Volk kurz Zapata genannt, ist entschlossen, die Revolution voranzutreiben. General Victoriano Huerta entwickelt sich zu Zapatas härtestem Widersacher. Ohne Gnade jagt er mit der Armee die Rebellen, insbesondere seinen Erzfeind Zapata."
+  },
+  "Wie in alten Zeiten.txt": {
+    "year": "2013",
+    "countries": [
+      "frankreich",
+      "großbritannien",
+      "usa"
+    ],
+    "country_keys": [
+      "united states of america",
+      "france",
+      "united kingdom"
+    ],
+    "info_line": "",
+    "description_meta_line": "Krimikomödie, Frankreich / Großbritannien / USA 2013"
+  },
+  "addrating_log.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": ""
+  },
+  "searchmove_log.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": ""
+  },
+  "searchmove_log_001.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": ""
+  }
+}

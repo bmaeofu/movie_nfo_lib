@@ -1,0 +1,46 @@
+<?xml version='1.0' encoding='utf-8'?>
+<movie>
+  <title />
+  <originaltitle />
+  <ratings />
+  <userrating />
+  <top250 />
+  <outline />
+  <plot />
+  <tagline />
+  <runtime />
+  <thumb />
+  <mpaa />
+  <playcount />
+  <lastplayed />
+  <id />
+  <uniqueid type="tmdb" default="true"></uniqueid>
+  <uniqueid type="imdb"></uniqueid>
+  <genre />
+  <!-- Example usage for multiple genres: -->
+  <!-- <genre>Action</genre> -->
+  <country />
+  <!-- Example usage for multiple countries: -->
+  <!-- <country>Germany</country> -->
+  <credits />
+  <director />
+  <premiered />
+  <year />
+  <status />
+  <code />
+  <aired />
+  <studio />
+  <trailer />
+  <fileinfo />
+  <actor>
+    <name />
+    <role />
+    <order />
+  </actor>
+  <resume />
+  <dateadded />
+  <plot_sim_score />
+  <plot_sim_score_date />
+  <nfostatus />
+  <nfo_updated />
+</movie>

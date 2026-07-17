@@ -1,0 +1,22 @@
+Datum: 2026-05-07 11:42:14 Deep Model: 
+#####
+NFO:
+nfo
+______
+
+TXT:
+txt
+#####
+
+End of Plot
+
+similarity_score:
+explanation:
+Score:N/A
+txt_year:None
+nfo_year:None
+file_type: txt
+recognized_meta_line: Abenteuer, Vereinigte Staaten Von Amerika 1952, R: Elia Kazan
+meta_line_present: True
+meta_line_contains_year: True
+recognized_txt_countries_canonical:united states of america

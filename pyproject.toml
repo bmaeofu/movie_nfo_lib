@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "movie-metadata"
+version = "1.0.0"
+description = "Shared media metadata library for add_rating and scraper"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.28",
+    "openai>=1.0",
+    "PyYAML>=6.0",
+    "httpx>=0.24",
+    "tiktoken>=0.5",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0"]
+
+[tool.setuptools]
+packages = ["movie_metadata"]
+
+[tool.setuptools.package-data]
+movie_metadata = ["nfo_template.nfo"]

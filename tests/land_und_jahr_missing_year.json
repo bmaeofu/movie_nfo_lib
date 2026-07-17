@@ -1,0 +1,38 @@
+{
+  "Cavalleria rusticana.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "Melodram in einem Akt von Pietro Mascagni",
+    "description_meta_line": "Zum ersten Mal stand bei den Osterfestspielen Salzburg 2015 die veristische Oper \"Cavalleria rusticana\" von Pietro Mascagni mit Startenor Jonas Kaufmann auf dem Spielplan."
+  },
+  "Das Haus der Lerchen.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": "Die Avakians sind eine reiche armenische Familie. Während Aram, ein alteingesessener Großgrundbesitzer, in einer türkischen Kleinstadt lebt, hat sich sein Bruder Assadour als erfolgreicher Arzt in Venedig niedergelassen. Die Brüder haben sich seit der Kindheit nicht gesehen, und so plant Assadour eine Reise in die türkische Heimat. Doch dazu kommt es nicht mehr, denn die politische Lage spitzt sich dramatisch zu. Seit die Jungtürken 1913 die Macht übernommen haben, müssen die Armenier als Sündenböcke für die Niederlage der türkischen Truppen gegen die russische Armee herhalten. ..."
+  },
+  "Der Junge und die Wildgänse.txt": {
+    "year": null,
+    "countries": [],
+    "country_keys": [],
+    "info_line": "",
+    "description_meta_line": ""
+  },
+  {
+    "Viva Zapata.txt": {
+      "year": "1952",
+      "countries": [
+        "vereinigte",
+        "staaten",
+        "von",
+        "amerika"
+      ],
+      "country_keys": [
+        "united states of america"
+      ],
+      "info_line": "",
+      "description_meta_line": "Abenteuer, Vereinigte Staaten Von Amerika 1952, R: Elia Kazan"
+    }
+  }

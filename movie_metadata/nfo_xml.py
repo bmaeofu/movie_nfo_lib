@@ -1,0 +1,704 @@
+"""NFO/XML helpers: template loading, tag operations, ratings management, persistence."""
+
+import io
+import os
+import datetime
+import importlib.resources
+import xml.etree.ElementTree as ET
+from dataclasses import replace
+from datetime import datetime as dt
+from pathlib import Path
+from typing import Any
+
+from movie_metadata.config import RunConfig
+
+
+# ---------------------------------------------------------------------------
+# Template path resolution (lazy, replaces __file__-based loading)
+# ---------------------------------------------------------------------------
+
+def _get_default_template_path() -> str:
+    """Resolve nfo_template.nfo via importlib.resources; fall back to sibling file."""
+    try:
+        with importlib.resources.path('movie_metadata', 'nfo_template.nfo') as p:
+            return str(p)
+    except Exception:
+        return str(Path(__file__).resolve().with_name('nfo_template.nfo'))
+
+
+# ---------------------------------------------------------------------------
+# Tag-order cache (lazy, replaces eager TEMPLATE_TAG_ORDER global)
+# ---------------------------------------------------------------------------
+
+_TEMPLATE_TAG_ORDER_CACHE: list[str] | None = None
+_TEMPLATE_TAG_ORDER_PATH: str | None = None
+
+
+def get_template_tag_order(template_path: str | os.PathLike[str] | None = None) -> list[str]:
+    """Return canonical tag order from nfo_template.nfo.
+
+    The result is cached on first call; supply an explicit ``template_path``
+    to read a different template (also cached per path).
+    """
+    global _TEMPLATE_TAG_ORDER_CACHE, _TEMPLATE_TAG_ORDER_PATH
+
+    if template_path is None:
+        template_path = _get_default_template_path()
+
+    tp = str(template_path)
+    if _TEMPLATE_TAG_ORDER_CACHE is not None and _TEMPLATE_TAG_ORDER_PATH == tp:
+        return list(_TEMPLATE_TAG_ORDER_CACHE)
+
+    try:
+        tree = ET.parse(tp)
+        root = tree.getroot()
+        order = [child.tag for child in list(root)]
+    except Exception:
+        order = []
+
+    _TEMPLATE_TAG_ORDER_CACHE = order
+    _TEMPLATE_TAG_ORDER_PATH = tp
+    return list(order)
+
+
+# ---------------------------------------------------------------------------
+# Status tags that should appear at the end of the NFO
+# ---------------------------------------------------------------------------
+
+STATUS_TAGS_AT_END: set[str] = {
+    'nfo_updated',
+    'rescrape_status',
+    'rescrape_date',
+    'plot_sim_score',
+    'plot_sim_score_date',
+    'nfostatus',
+}
+
+
+# ---------------------------------------------------------------------------
+# XLM indentation & serialization
+# ---------------------------------------------------------------------------
+
+def etree_indent(elem: ET.Element, level: int = 0, indent_str: str = "    ") -> None:
+    """Pretty-print indentation for an ElementTree element (in-place)."""
+    i = "\n" + level * indent_str
+    if len(elem):
+        if not elem.text or not elem.text.strip():
+            elem.text = i + indent_str
+        for idx, child in enumerate(elem):
+            etree_indent(child, level + 1, indent_str)
+            if idx < len(elem) - 1:
+                if not child.tail or not child.tail.strip():
+                    child.tail = i + indent_str
+            else:
+                if not child.tail or not child.tail.strip():
+                    child.tail = i
+    if level == 0:
+        elem.tail = "\n"
+
+
+def write_xml_tree(tree: ET.ElementTree, path: str, encoding: str = 'utf-8') -> None:
+    """Write XML tree to file, handling Windows 'Hidden' attribute issue.
+
+    On Windows, open(..., 'wb') fails on Hidden files (CREATE_ALWAYS rejects
+    the attribute mismatch).  Workaround: serialize to bytes first, then write
+    via 'r+b' + truncate.
+    """
+    buf = io.BytesIO()
+    tree.write(buf, encoding=encoding, xml_declaration=True)
+    xml_bytes = buf.getvalue()
+    try:
+        with open(path, 'wb') as f:
+            f.write(xml_bytes)
+    except PermissionError:
+        with open(path, 'r+b') as f:
+            f.seek(0)
+            f.truncate(0)
+            f.write(xml_bytes)
+
+
+def persist_nfo_and_refresh(
+    tree: ET.ElementTree,
+    nfo_path: str,
+    base_path: str,
+    root: ET.Element,
+    outfile: Any,
+    log_file: Any,
+    cfg: RunConfig | None = None,
+) -> bool:
+    """Persist the ElementTree to disk and refresh .plot.txt files.
+
+    Best-effort: do not raise on auxiliary file errors; returns True on
+    successful write.
+    """
+    cfg = cfg or RunConfig()
+    try:
+        write_xml_tree(tree, nfo_path)
+    except Exception as e:
+        msg = f'ERROR writing {nfo_path}: {e}'
+        print(msg)
+        if outfile:
+            outfile.write(msg + '\n')
+        if log_file:
+            log_file.write(msg + '\n')
+        return False
+
+    # Refresh .plot.txt via compare_nfo_with_external
+    try:
+        from movie_metadata.llm import compare_nfo_with_external  # noqa: E402
+
+        refresh_cfg = replace(cfg, write_plot_comparison_data=True, print_score=False)
+        compare_nfo_with_external(root, base_path, outfile, log_file, refresh_cfg)
+    except Exception as e:
+        msg = f'WARNING updating .plot.txt for {base_path}: {e}'
+        print(msg)
+        if outfile:
+            outfile.write(msg + '\n')
+        if log_file:
+            log_file.write(msg + '\n')
+
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Ratings helpers – parsing, deduplication, lookup, upsert
+# ---------------------------------------------------------------------------
+
+def _parse_rating_numbers(rating_elem: ET.Element) -> tuple[float, int]:
+    try:
+        value = float(rating_elem.findtext('value') or 0)
+    except (TypeError, ValueError):
+        value = 0.0
+
+    try:
+        votes = int((rating_elem.findtext('votes') or '0').replace(',', ''))
+    except (TypeError, ValueError, AttributeError):
+        votes = 0
+
+    return value, votes
+
+
+def dedupe_ratings_by_name(ratings_node: ET.Element) -> bool:
+    """Remove duplicate <rating> elements with the same normalized name.
+
+    Keeps the entry with: highest votes → is_default → highest value → earliest
+    position.  Returns True if any element was removed.
+    """
+    changed = False
+    grouped: dict[str, list[tuple[int, ET.Element]]] = {}
+
+    for idx, rating_elem in enumerate(list(ratings_node.findall('rating'))):
+        rating_name = ((rating_elem.get('name') or '').strip()).lower()
+        grouped.setdefault(rating_name, []).append((idx, rating_elem))
+
+    for entries in grouped.values():
+        if len(entries) <= 1:
+            continue
+
+        keep_idx, keep_elem = max(
+            entries,
+            key=lambda item: (
+                _parse_rating_numbers(item[1])[1],
+                1 if item[1].get('default') == 'true' else 0,
+                _parse_rating_numbers(item[1])[0],
+                -item[0],
+            ),
+        )
+
+        for idx, rating_elem in entries:
+            if idx == keep_idx:
+                continue
+            ratings_node.remove(rating_elem)
+            changed = True
+
+    return changed
+
+
+def get_rating(
+    ratings_node: ET.Element, name: str
+) -> tuple[ET.Element | None, float, int]:
+    """Return the <rating> element, value, and votes for the given name.
+
+    Returns (None, 0.0, 0) when no matching rating is found.
+    """
+    normalized_name = (name or '').strip().lower()
+    if not normalized_name:
+        return None, 0.0, 0
+
+    dedupe_ratings_by_name(ratings_node)
+
+    for rating_elem in ratings_node.findall('rating'):
+        if (rating_elem.get('name') or '').strip().lower() == normalized_name:
+            value, votes = _parse_rating_numbers(rating_elem)
+            return rating_elem, value, votes
+
+    return None, 0.0, 0
+
+
+def upsert_rating(
+    ratings_node: ET.Element,
+    *,
+    name: str,
+    max_value: int | str,
+    value: float,
+    votes: int,
+    is_default: bool = False,
+) -> tuple[ET.Element, bool, bool]:
+    """Insert or update a <rating> child.
+
+    Returns (rating_elem, created, changed).
+    """
+    dedupe_ratings_by_name(ratings_node)
+
+    rating_elem, _, _ = get_rating(ratings_node, name)
+    created = False
+    changed = False
+
+    if rating_elem is None:
+        attrs: dict[str, str] = {'name': name, 'max': str(max_value)}
+        if is_default:
+            attrs['default'] = 'true'
+        rating_elem = ET.SubElement(ratings_node, 'rating', attrs)
+        created = True
+        changed = True
+    else:
+        if (rating_elem.get('name') or '').strip() != str(name):
+            rating_elem.set('name', str(name))
+            changed = True
+        if (rating_elem.get('max') or '').strip() != str(max_value):
+            rating_elem.set('max', str(max_value))
+            changed = True
+
+        if is_default:
+            if rating_elem.get('default') != 'true':
+                rating_elem.set('default', 'true')
+                changed = True
+        elif 'default' in rating_elem.attrib:
+            rating_elem.attrib.pop('default', None)
+            changed = True
+
+    value_text = f'{float(value):.6f}'
+    votes_text = str(int(votes or 0))
+
+    value_elem = rating_elem.find('value')
+    if value_elem is None:
+        value_elem = ET.SubElement(rating_elem, 'value')
+        changed = True
+    if (value_elem.text or '').strip() != value_text:
+        value_elem.text = value_text
+        changed = True
+
+    votes_elem = rating_elem.find('votes')
+    if votes_elem is None:
+        votes_elem = ET.SubElement(rating_elem, 'votes')
+        changed = True
+    if (votes_elem.text or '').strip() != votes_text:
+        votes_elem.text = votes_text
+        changed = True
+
+    return rating_elem, created, changed
+
+
+# ---------------------------------------------------------------------------
+# Element insertion helpers
+# ---------------------------------------------------------------------------
+
+def insert_ratings_after_originaltitle(root: ET.Element) -> ET.Element:
+    """Ensure a <ratings> element exists directly after <originaltitle>."""
+    ratings_node = root.find('ratings')
+    originaltitle = root.find('originaltitle')
+    if ratings_node is None:
+        ratings_node = ET.SubElement(root, 'ratings')
+    if originaltitle is not None:
+        original_idx = list(root).index(originaltitle)
+        current_idx = list(root).index(ratings_node)
+        if current_idx != original_idx + 1:
+            root.remove(ratings_node)
+            root.insert(original_idx + 1, ratings_node)
+    return ratings_node
+
+
+def find_insert_index_before_fileinfo(root: ET.Element) -> int:
+    """Return insert position immediately before <fileinfo>, or at the end."""
+    children = list(root)
+    fileinfo_elem = root.find('fileinfo')
+    if fileinfo_elem is None:
+        return len(children)
+    return list(root).index(fileinfo_elem)
+
+
+def find_insert_index_by_template(root: ET.Element, tag_name: str) -> int | None:
+    """Determine insert index for *tag_name* using the template tag order.
+
+    Strategy:
+    - If *tag_name* is present in the template order:
+      * Find the first template tag that appears after *tag_name* and exists in
+        *root*; insert before that tag.
+      * If none found, find the last template tag that appears before
+        *tag_name* and exists; insert after that tag.
+    - Return ``None`` when no template siblings are present.
+    """
+    order = get_template_tag_order()
+    if not order:
+        return None
+    try:
+        if tag_name in order:
+            idx = order.index(tag_name)
+            # look for next existing tag after desired position
+            for later in order[idx + 1:]:
+                existing = root.find(later)
+                if existing is not None:
+                    return list(root).index(existing)
+            # look backwards to insert after previous existing tag
+            for earlier in reversed(order[:idx]):
+                existing = root.find(earlier)
+                if existing is not None:
+                    return list(root).index(existing) + 1
+            return None
+        else:
+            return None
+    except Exception:
+        return None
+
+
+def get_or_create_tag(
+    root: ET.Element,
+    tag_name: str,
+    *,
+    prefer_before_fileinfo: bool = False,
+    prefer_at_end: bool = False,
+) -> ET.Element:
+    """Return the first ``<tag_name>`` child; create and insert if absent.
+
+    Insertion logic:
+    - *prefer_at_end* → ``root.append``.
+    - *prefer_before_fileinfo* → before ``<fileinfo>`` (if present).
+    - otherwise → before the first STATUS_TAGS_AT_END child, or before
+      ``<status>``, or at the end.
+    """
+    elem = root.find(tag_name)
+    if elem is None:
+        elem = ET.Element(tag_name)
+        if prefer_at_end:
+            root.append(elem)
+        elif prefer_before_fileinfo:
+            insert_at = find_insert_index_before_fileinfo(root)
+            root.insert(insert_at, elem)
+        else:
+            status_elem = root.find('status')
+            if status_elem is not None:
+                root.insert(list(root).index(status_elem), elem)
+            else:
+                insert_index = None
+                for idx, child in enumerate(list(root)):
+                    if child.tag in STATUS_TAGS_AT_END:
+                        insert_index = idx
+                        break
+                if insert_index is not None:
+                    root.insert(insert_index, elem)
+                else:
+                    root.append(elem)
+    return elem
+
+
+def set_tag_text(
+    root: ET.Element,
+    tag_name: str,
+    text: str,
+    *,
+    prefer_before_fileinfo: bool = False,
+    prefer_at_end: bool = False,
+) -> ET.Element:
+    """Create/update ``<tag_name>`` with the given text content."""
+    elem = get_or_create_tag(
+        root,
+        tag_name,
+        prefer_before_fileinfo=prefer_before_fileinfo,
+        prefer_at_end=prefer_at_end,
+    )
+    elem.text = text
+    return elem
+
+
+# ---------------------------------------------------------------------------
+# NFO building & template population
+# ---------------------------------------------------------------------------
+
+def build_nfo_root_from_tmdb_detail(detail: dict[str, Any]) -> ET.Element:
+    """Build a minimal ``<movie>`` root from TMDb detail data.
+
+    Used for scoring candidates via ``compare_nfo_with_external`` without
+    writing a real NFO file.  Populates: title, originaltitle, year, country,
+    runtime, actor/name+role, plot.
+    """
+    root = ET.Element('movie')
+
+    def _sub(tag: str, text: Any) -> ET.Element:
+        e = ET.SubElement(root, tag)
+        e.text = str(text) if text is not None else ''
+        return e
+
+    _sub('title', detail.get('title') or '')
+    _sub('originaltitle', detail.get('original_title') or '')
+
+    release_date = detail.get('release_date') or ''
+    year = release_date[:4] if release_date else ''
+    _sub('year', year)
+
+    runtime = detail.get('runtime')
+    if runtime:
+        _sub('runtime', str(runtime))
+
+    _sub('plot', detail.get('overview') or '')
+
+    credits_data = detail.get('credits') or {}
+
+    # Countries
+    for pc in (detail.get('production_countries') or []):
+        _sub('country', pc.get('name') or pc.get('iso_3166_1') or '')
+
+    # Actors (before <resume>)
+    for actor_elem in list(root.findall('actor')):
+        root.remove(actor_elem)
+
+    resume_elem = root.find('resume')
+    if resume_elem is not None:
+        actor_insert_pos = list(root).index(resume_elem)
+    else:
+        actor_insert_pos = len(root)
+
+    for cast_idx, member in enumerate(credits_data.get('cast') or []):
+        if cast_idx >= 15:
+            break
+
+        actor_el = ET.Element('actor')
+        name_el = ET.SubElement(actor_el, 'name')
+        name_el.text = member.get('name') or ''
+        role_el = ET.SubElement(actor_el, 'role')
+        role_el.text = member.get('character') or ''
+        order_el = ET.SubElement(actor_el, 'order')
+        order_el.text = str(member.get('order', cast_idx))
+
+        thumb_path = member.get('profile_path')
+        if thumb_path:
+            thumb_el = ET.SubElement(actor_el, 'thumb')
+            thumb_el.text = f'http://image.tmdb.org/t/p/original{thumb_path}'
+
+        root.insert(actor_insert_pos, actor_el)
+        actor_insert_pos += 1
+
+    return root
+
+
+def load_and_populate_nfo_from_template(
+    tmdb_detail: dict[str, Any],
+    imdb_id: str | None = None,
+    template_path: str | os.PathLike[str] | None = None,
+) -> ET.Element | None:
+    """Load the NFO template and populate it with TMDb detail data.
+
+    Preserves the element order from the template.  Falls back to
+    ``build_nfo_root_from_tmdb_detail`` when the template is absent or
+    unreadable.
+
+    Args:
+        tmdb_detail: TMDb detail data (dict).
+        imdb_id: Optional IMDb ID.
+        template_path: Override path to the NFO template.  Defaults to the
+            bundled ``movie_metadata/nfo_template.nfo``.
+
+    Returns:
+        ``ET.Element`` (movie root) or ``None`` on error.
+    """
+    if template_path is None:
+        tp = _get_default_template_path()
+    else:
+        tp = str(template_path)
+
+    if not os.path.exists(tp):
+        return build_nfo_root_from_tmdb_detail(tmdb_detail)
+
+    try:
+        tree = ET.parse(tp)
+        root = tree.getroot()
+    except Exception as e:
+        print(f'WARNING: Could not load NFO template {tp}: {e}. Using fallback.')
+        return build_nfo_root_from_tmdb_detail(tmdb_detail)
+
+    # Fill fixed text elements in template order
+    set_tag_text(root, 'title', tmdb_detail.get('title') or '', prefer_at_end=False)
+    set_tag_text(root, 'originaltitle', tmdb_detail.get('original_title') or '', prefer_at_end=False)
+
+    release_date = (tmdb_detail.get('release_date') or '').strip()
+    year = release_date[:4] if release_date else ''
+
+    runtime = tmdb_detail.get('runtime')
+    if runtime:
+        set_tag_text(root, 'runtime', str(runtime), prefer_at_end=False)
+
+    set_tag_text(root, 'plot', tmdb_detail.get('overview') or '', prefer_at_end=False)
+
+    tagline = (tmdb_detail.get('tagline') or '').strip()
+    if tagline:
+        set_tag_text(root, 'tagline', tagline, prefer_at_end=False)
+
+    mpaa = (tmdb_detail.get('mpaa') or '').strip()
+    if mpaa:
+        set_tag_text(root, 'mpaa', mpaa, prefer_at_end=False)
+
+    # Remove multi-value elements; re-insert before <status>
+    for tag in ('genre', 'country', 'credits', 'director'):
+        for elem in list(root.findall(tag)):
+            root.remove(elem)
+
+    status_elem = root.find('status')
+    if status_elem is not None:
+        insert_pos = list(root).index(status_elem)
+    else:
+        insert_pos = len(root)
+
+    # Genres
+    for genre in (tmdb_detail.get('genres') or []):
+        genre_name = (genre.get('name') or '').strip()
+        if genre_name:
+            genre_el = ET.Element('genre')
+            genre_el.text = genre_name
+            root.insert(insert_pos, genre_el)
+            insert_pos += 1
+
+    # Countries
+    for pc in (tmdb_detail.get('production_countries') or []):
+        country_name = (pc.get('name') or pc.get('iso_3166_1') or '').strip()
+        if country_name:
+            country_el = ET.Element('country')
+            country_el.text = country_name
+            root.insert(insert_pos, country_el)
+            insert_pos += 1
+
+    # Credits (Screenplay, Writer, Story)
+    credits_data = tmdb_detail.get('credits') or {}
+    crew = credits_data.get('crew') or []
+    for member in crew:
+        if member.get('job') in ('Screenplay', 'Writer', 'Story'):
+            credits_name = (member.get('name') or '').strip()
+            if credits_name:
+                credits_el = ET.Element('credits')
+                credits_el.text = credits_name
+                root.insert(insert_pos, credits_el)
+                insert_pos += 1
+
+    # Director
+    for member in crew:
+        if member.get('job') == 'Director':
+            director_name = (member.get('name') or '').strip()
+            if director_name:
+                director_el = ET.Element('director')
+                director_el.text = director_name
+                root.insert(insert_pos, director_el)
+                insert_pos += 1
+
+    # Premiered / Year
+    if release_date:
+        set_tag_text(root, 'premiered', release_date, prefer_at_end=False)
+    if year:
+        set_tag_text(root, 'year', year, prefer_at_end=False)
+
+    # Studio
+    studio = (
+        (tmdb_detail.get('production_companies') or [{}])[0].get('name', '').strip()
+        if tmdb_detail.get('production_companies')
+        else ''
+    )
+    if studio:
+        set_tag_text(root, 'studio', studio, prefer_at_end=False)
+
+    # Actors: remove old, insert before <resume>
+    for actor_elem in list(root.findall('actor')):
+        root.remove(actor_elem)
+
+    resume_elem = root.find('resume')
+    if resume_elem is not None:
+        actor_insert_pos = list(root).index(resume_elem)
+    else:
+        actor_insert_pos = len(root)
+
+    for cast_idx, member in enumerate(credits_data.get('cast') or []):
+        if cast_idx >= 15:
+            break
+
+        actor_el = ET.Element('actor')
+        name_el = ET.SubElement(actor_el, 'name')
+        name_el.text = member.get('name') or ''
+        role_el = ET.SubElement(actor_el, 'role')
+        role_el.text = member.get('character') or ''
+        order_el = ET.SubElement(actor_el, 'order')
+        order_el.text = str(member.get('order', cast_idx))
+
+        thumb_path = member.get('profile_path')
+        if thumb_path:
+            thumb_el = ET.SubElement(actor_el, 'thumb')
+            thumb_el.text = f'http://image.tmdb.org/t/p/original{thumb_path}'
+
+        root.insert(actor_insert_pos, actor_el)
+        actor_insert_pos += 1
+
+    return root
+
+
+# ---------------------------------------------------------------------------
+# Highest-votes default & update-date
+# ---------------------------------------------------------------------------
+
+def set_default_to_highest_votes(
+    ratings_node: ET.Element,
+) -> tuple[bool, str | None, float | None, int | None]:
+    """Ensure only the rating with the highest vote count has ``default="true"``.
+
+    Returns ``(changed, default_rating_name, value, votes)``.
+    """
+    ratings = ratings_node.findall('rating')
+    if not ratings:
+        return False, None, None, None
+
+    max_votes = -1
+    max_rating: ET.Element | None = None
+    max_value: float | None = None
+
+    for r in ratings:
+        try:
+            votes = int((r.findtext('votes') or '0').replace(',', ''))
+        except (ValueError, TypeError):
+            votes = 0
+
+        if votes > max_votes:
+            max_votes = votes
+            max_rating = r
+            try:
+                max_value = float(r.findtext('value') or 0)
+            except ValueError:
+                max_value = 0.0
+
+    old_default = None
+    for r in ratings:
+        if r.get('default') == 'true':
+            old_default = r.get('name')
+
+    # Remove default="true" from all ratings
+    for r in ratings:
+        if r.get('default'):
+            r.attrib.pop('default', None)
+
+    # Set default="true" only on the highest-votes entry
+    new_default = None
+    if max_rating is not None:
+        max_rating.set('default', 'true')
+        new_default = max_rating.get('name')
+
+    changed = old_default != new_default
+    return changed, new_default, max_value, max_votes
+
+
+def update_nfo_updated_date(root: ET.Element) -> None:
+    """Update or create the ``<nfo_updated>`` tag with today's date."""
+    today_str = dt.now().strftime('%Y-%m-%d')
+    set_tag_text(root, 'nfo_updated', today_str, prefer_at_end=True)
