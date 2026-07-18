@@ -546,22 +546,18 @@ def load_and_populate_nfo_from_template(
     mpaa = (tmdb_detail.get('mpaa') or '').strip()
     if mpaa:
         set_tag_text(root, 'mpaa', mpaa, prefer_at_end=False)
-
-    # Remove multi-value elements; re-insert before <premiered>
-    # (template order: genre, country, credits, director, premiered, year, status)
+    # Remove multi-value elements; re-insert before <status>
+    # (target order in template: genre, country, credits, director,
+    #  premiered, year, status — but keep in sync with existing NFO convention)
     for tag in ('genre', 'country', 'credits', 'director'):
         for elem in list(root.findall(tag)):
             root.remove(elem)
 
-    insert_anchor = root.find('premiered')
-    if insert_anchor is not None:
-        insert_pos = list(root).index(insert_anchor)
+    status_elem = root.find('status')
+    if status_elem is not None:
+        insert_pos = list(root).index(status_elem)
     else:
-        status_elem = root.find('status')
-        if status_elem is not None:
-            insert_pos = list(root).index(status_elem)
-        else:
-            insert_pos = len(root)
+        insert_pos = len(root)
 
     # Genres
     for genre in (tmdb_detail.get('genres') or []):
