@@ -105,6 +105,7 @@ def write_xml_tree(tree: ET.ElementTree, path: str, encoding: str = 'utf-8') -> 
     via 'r+b' + truncate.
     """
     buf = io.BytesIO()
+    ET.indent(tree.getroot())
     tree.write(buf, encoding=encoding, xml_declaration=True)
     xml_bytes = buf.getvalue()
     try:
@@ -546,16 +547,21 @@ def load_and_populate_nfo_from_template(
     if mpaa:
         set_tag_text(root, 'mpaa', mpaa, prefer_at_end=False)
 
-    # Remove multi-value elements; re-insert before <status>
+    # Remove multi-value elements; re-insert before <premiered>
+    # (template order: genre, country, credits, director, premiered, year, status)
     for tag in ('genre', 'country', 'credits', 'director'):
         for elem in list(root.findall(tag)):
             root.remove(elem)
 
-    status_elem = root.find('status')
-    if status_elem is not None:
-        insert_pos = list(root).index(status_elem)
+    insert_anchor = root.find('premiered')
+    if insert_anchor is not None:
+        insert_pos = list(root).index(insert_anchor)
     else:
-        insert_pos = len(root)
+        status_elem = root.find('status')
+        if status_elem is not None:
+            insert_pos = list(root).index(status_elem)
+        else:
+            insert_pos = len(root)
 
     # Genres
     for genre in (tmdb_detail.get('genres') or []):
