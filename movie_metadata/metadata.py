@@ -648,6 +648,18 @@ def extract_txt_meta_year_and_countries(
             raw_countries = m_loose.group('countries') or ''
             parts = re.split(r"\s*(?:/|,|;|\band\b|\bund\b|und)\s*", raw_countries)
             cleaned = [p.strip().lower() for p in parts if p and len(p.strip()) >= 1]
+            # Skip extraction when "country" is a known narrative/dummy word, not a real country
+            _NON_COUNTRY_WORDS = {
+                'jahr', 'year', 'im', 'ein', 'eine', 'der', 'die', 'das',
+                'und', 'mit', 'von', 'für', 'aus', 'the', 'in', 'at',
+                'nach', 'auf', 'bei', 'this', 'that', 'all',
+            }
+            NARRATIVE_MARKER = re.compile(
+                r'^\s*(?:' + '|'.join(_NON_COUNTRY_WORDS) + r')\s+\d',
+                re.IGNORECASE,
+            )
+            if NARRATIVE_MARKER.search(m_loose.group('countries')):
+                return None, []
             if cleaned:
                 if len(cleaned) == 1:
                     single = cleaned[0]
@@ -674,8 +686,21 @@ def extract_txt_meta_year_and_countries(
                 parts = re.split(r"\s*(?:/|,|;|\\bund\\b|und)\s*", raw_countries)
                 return year, [p.strip().lower() for p in parts if p and len(p.strip()) > 1]
 
-        m_permissive = re.search(r"(?P<countries>[^\d\n\r|]+?)\s+(?P<year>(?:19|20)\d{2})", meta_candidate)
+        m_permissive = re.search(r"(?P<countries>[^\d\n\r|]+?)\s+(?P<year>(?:19|20)\d{2})\b", meta_candidate)
         if m_permissive:
+            # Skip narrative non-country words like "Jahr 2022", "Year 2022" etc.
+            _NON_COUNTRY_WORDS = {
+                'jahr', 'year', 'im', 'ein', 'eine', 'der', 'die', 'das',
+                'und', 'mit', 'von', 'für', 'aus', 'the', 'in', 'at',
+                'nach', 'auf', 'bei', 'this', 'that', 'all',
+            }
+            NARRATIVE_MARKER = re.compile(
+                r'^\s*(?:' + '|'.join(_NON_COUNTRY_WORDS) + r')\s+\d',
+                re.IGNORECASE,
+            )
+            combined = m_permissive.group('countries') + ' ' + m_permissive.group('year')
+            if NARRATIVE_MARKER.search(combined):
+                return None, []
             year = m_permissive.group('year')
             raw_countries = m_permissive.group('countries') or ''
             parts = re.split(r"\s*(?:/|,|;|\band\b|\bund\b|und)\s*", raw_countries)

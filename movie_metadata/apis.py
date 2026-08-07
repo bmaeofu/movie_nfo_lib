@@ -7,9 +7,9 @@ Public:
     get_best_tmdb_plot            — multilingual best-plot fallback
 """
 
+import re
+import json
 import requests
-import time
-
 from movie_metadata.config import APILimitReachedException, OMDB_API_KEY, TMDB_API_KEY
 from movie_metadata.text_utils import has_min_words
 
@@ -106,6 +106,7 @@ def fetch_omdb_imdb_data(imdb_id):
             pass
 
     return result
+
 
 
 def search_tmdb_by_title(title, year=None, language="de-DE"):

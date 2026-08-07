@@ -55,43 +55,10 @@ def find_matching_candidate_with_year_fallback(
 ):
     """Sucht den besten TMDB-Kandidaten per Jahr-Fallback-Strategie.
 
+
     Suchreihenfolge (wenn txt_year vorhanden):
-      txt_year, txt_year+1, txt_year-1, txt_year+2, txt_year-2, ..., bis max_year_offset
-      => Die Suche geht also von innen nach aussen, damit das wahrscheinlichste Jahr
-         zuerst geprüft wird und teure LLM-Calls früher abgebrochen werden können.
-
-    Nahjahr-Zone (±near_year_offset_limit, Standard ±2):
-      - Alle Kandidaten in dieser Zone werden bewertet und akkumuliert.
-      - Sobald der beste Score >= cfg.low_score_threshold (z.B. 12) erreicht, wird
-        sofort zurückgegeben (EARLY EXIT) ohne weitere Fallback-Jahre zu prüfen.
-        Das spart teure TMDB-Requests und LLM-Calls für weitere entfernte Jahre.
-      - Wird cfg.low_score_threshold in der Nahjahr-Zone nicht erreicht, bleibt der
-        Nahjahr-Beste als near_best gespeichert und die Suche geht weiter.
-
-    Fern-Jahr-Zone (> ±near_year_offset_limit, bis ±max_year_offset):
-      - Jeder Kandidat, der accept_threshold überschreitet, wird sofort zurückgegeben.
-      - Kein Nahjahr-Akkumulations-Verhalten, da Konfidenz mit Jahresabstand sinkt.
-
-    Abschluss:
-      - Wurden alle Jahre durchsucht ohne Fern-Treffer, wird near_best als letzter
-        Ausweg zurückgegeben (falls vorhanden).
-      - Andernfalls (None, None) -> Fallback auf Titel-Containment-Suche.
-
-    Scoring je Kandidat:
-      - TMDb-Volldetails werden geladen und ein In-Memory-NFO gebaut.
-      - compare_nfo_with_external bewertet Titel, Jahr, Land, Laufzeit, Schauspieler.
-      - Bei niedrigem Score und aktivem --use-plot-similarity wird zusaetzlich
-        smart_compare (LLM) aufgerufen.
-      - accept_threshold: exaktes TXT-Jahr -> 7, near-year+hohe Titel-Sim -> 9.5, sonst 10.
-
-    Duplikat-Schutz:
-      - Bereits bewertete TMDB-IDs werden im evaluated_candidates-Cache gespeichert
-        und bei erneuter Nennung in einem anderen Fallback-Jahr übersprungen.
-      - Harte Jahresgrenze: Kandidaten ausserhalb ±max_abs_year_deviation werden verworfen.
-
-    Gibt (best_candidate, best_score) oder (None, None) zurücks.
+    ...
     """
-
     cfg = cfg or RunConfig()
 
     def _title_similarity_inputs(raw_titles):
@@ -298,7 +265,7 @@ def find_matching_candidate_with_year_fallback(
             # If filtering removed all candidates, try the relaxed fallback using the
             # already-fetched raw TMDb results instead of re-calling the API (avoids
             # duplicate search log lines and extra requests).
-            if not candidates_for_year and len(filtered_candidates) == 0:
+            if not candidates_for_year and len(filtered_candidates) == 0 and not cfg.no_fallback_without_year:
                 fallback_raw = candidates_for_year_raw
                 if fallback_raw:
                     relaxed_list = []
@@ -804,6 +771,8 @@ def find_matching_candidate_by_title_contains_plot_fallback(
         log_file.write(msg + '\n')
 
     cfg = cfg or RunConfig()
+    if cfg.no_fallback_without_year:
+        return None, None
 
     candidates = search_tmdb_candidates_for_titles(
         titles_to_try,

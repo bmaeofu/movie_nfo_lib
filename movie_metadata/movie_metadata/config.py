@@ -10,7 +10,8 @@ class APILimitReachedException(Exception):
     pass
 
 
-OMDB_API_KEY = "b85817c8"
+# limited 1000 per day OMDB_API_KEY = "b85817c8" below is patron key 100k
+OMDB_API_KEY = "d55a5226"
 TMDB_API_KEY = "58b198f403eca0097a8650ffbe1df9d4"
 TRAKT_KEY = "ef9d5b80c7cc6b4229c54bb9185bfc44fc85344366427f12ffeca813c1f7b31b"
 

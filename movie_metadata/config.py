@@ -26,7 +26,6 @@ LLM_TIMEOUT = float(os.environ.get("ADD_RATING_LLM_TIMEOUT", "2.0"))
 # FASTMODEL = "llama3:8b-instruct-q4_0"
 FASTMODEL: str | None = None
 DEEPMODEL: str | None = "llama3:8b-instruct-q5_K_M"
-# DEEPMODEL = "llama3:8b-instruct-q5_K_M"
 # DEEPMODEL = "DeepSeek-R1:14B"
 
 max_tokens_fast: int = 50
@@ -46,6 +45,7 @@ class RunConfig:
     print_change_reason: bool = False
     print_recognized_meta_data: bool = False
     remove_ratings: bool = False
+    update_nfo: bool = False  # --update-nfo: force re-fetch ratings/plot from TMDb/OMDb on every run
     recursive: bool = False
     use_plot_similarity: bool = False
     write_plot_comparison_data: bool = False
@@ -58,6 +58,7 @@ class RunConfig:
     # When True, skip video files whose names contain episode indicators
     # (only relevant together with create_missing_nfo).
     create_missing_nfo_skip_series: bool = False
+    no_fallback_without_year: bool = False  # Disable fallback searches without year filter
     max_year_offset: int = 4  # Max. ±N Jahre bei Suche wenn txt_year nicht passt
     llm_candidate_min_score: float = 3.0  # min nfo_score required to invoke LLM plot comparison
     # Start token budget for deep LLM calls (used when initial_max_tokens is None)
