@@ -15,4 +15,5 @@ movie_metadata.egg-info/requires.txt
 movie_metadata.egg-info/top_level.txt
 tests/test_land_und_jahr_check.py
 tests/test_metadata.py
+tests/test_nfo_xml.py
 tests/test_text_utils.py

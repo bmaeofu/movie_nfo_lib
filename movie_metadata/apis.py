@@ -110,23 +110,105 @@ def fetch_omdb_imdb_data(imdb_id):
 
 
 def search_tmdb_by_title(title, year=None, language="de-DE"):
-    """Sucht auf TMDB nach einem Film per Titel und optionalem Jahr.
-    Returns Liste von Kandidaten (dicts mit id, title, original_title, release_date, overview)."""
+    """Search movies first and use TV only when movie year candidates do not match."""
     try:
-        params = {
-            "api_key": TMDB_API_KEY,
-            "query": title,
-        }
+        params = {"api_key": TMDB_API_KEY, "query": title}
         if language:
             params["language"] = language
         if year:
             params["year"] = year
-        r = requests.get("https://api.themoviedb.org/3/search/movie", params=params, timeout=10)
-        data = r.json()
-        return data.get("results", [])
+        response = requests.get(
+            "https://api.themoviedb.org/3/search/movie",
+            params=params,
+            timeout=10,
+        )
+        movie_results = response.json().get("results", [])
+        movie_years = {
+            (item.get("release_date") or "")[:4]
+            for item in movie_results
+        }
+        if movie_results and (not year or str(year) in movie_years):
+            for item in movie_results:
+                item.setdefault("media_type", "movie")
+            return movie_results
+
+        response = requests.get(
+            "https://api.themoviedb.org/3/search/tv",
+            params=params,
+            timeout=10,
+        )
+        tv_results = response.json().get("results", [])
+        for item in tv_results:
+            item.setdefault("title", item.get("name"))
+            item.setdefault("original_title", item.get("original_name"))
+            item.setdefault("release_date", item.get("first_air_date"))
+            item["media_type"] = "tv"
+        return tv_results or movie_results
     except Exception:
         return []
 
+
+def fetch_tmdb_bundle(tmdb_id, media_type="movie", current_plot=None):
+    """Fetch normalized TMDb details for a movie or TV candidate."""
+    if media_type == "tv":
+        detail = _fetch_tmdb_tv_with_lang(tmdb_id, TMDB_API_KEY, "de-DE") or {}
+        endpoint = "tv"
+        if detail:
+            detail.setdefault("title", detail.get("name"))
+            detail.setdefault("original_title", detail.get("original_name"))
+            detail.setdefault("release_date", detail.get("first_air_date"))
+            runtimes = detail.get("episode_run_time") or []
+            detail.setdefault("runtime", runtimes[0] if runtimes else None)
+    else:
+        detail = _fetch_tmdb_with_lang(tmdb_id, TMDB_API_KEY, "de-DE") or {}
+        endpoint = "movie"
+    if not detail:
+        return None
+
+    try:
+        credits_r = requests.get(
+            f"https://api.themoviedb.org/3/{endpoint}/{tmdb_id}/credits",
+            params={"api_key": TMDB_API_KEY, "language": "de-DE"},
+            timeout=10,
+        )
+        detail["credits"] = credits_r.json()
+    except Exception:
+        detail["credits"] = {}
+
+    best_plot = get_best_tmdb_plot(
+        tmdb_id, TMDB_API_KEY,
+        (current_plot or detail.get("overview") or "").strip(),
+    )
+    if (best_plot or "").strip():
+        detail["overview"] = best_plot
+    try:
+        tmdb_rating = float(detail.get("vote_average", 0))
+    except (TypeError, ValueError):
+        tmdb_rating = None
+    try:
+        tmdb_votes = int(detail.get("vote_count", 0))
+    except (TypeError, ValueError):
+        tmdb_votes = None
+    return {
+        "detail": detail,
+        "tmdb_id": tmdb_id,
+        "tmdb_rating": tmdb_rating,
+        "tmdb_votes": tmdb_votes,
+        "imdb_id": (detail.get("imdb_id") or "").strip() or None,
+        "plot": (best_plot or "").strip(),
+    }
+
+
+def _fetch_tmdb_tv_with_lang(tmdb_id, api_key, lang):
+    try:
+        response = requests.get(
+            f"https://api.themoviedb.org/3/tv/{tmdb_id}",
+            params={"api_key": api_key, "language": lang},
+            timeout=10,
+        )
+        return response.json()
+    except Exception:
+        return {}
 
 def fetch_tmdb_movie_bundle(tmdb_id, current_plot=None):
     if not tmdb_id:

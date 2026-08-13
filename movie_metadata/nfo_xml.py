@@ -654,50 +654,39 @@ def load_and_populate_nfo_from_template(
 def set_default_to_highest_votes(
     ratings_node: ET.Element,
 ) -> tuple[bool, str | None, float | None, int | None]:
-    """Ensure only the rating with the highest vote count has ``default="true"``.
-
-    Returns ``(changed, default_rating_name, value, votes)``.
-    """
+    """Set the default rating by votes, preferring IMDb then TMDb on ties."""
     ratings = ratings_node.findall('rating')
     if not ratings:
         return False, None, None, None
 
-    max_votes = -1
-    max_rating: ET.Element | None = None
-    max_value: float | None = None
-
-    for r in ratings:
+    def vote_count(rating: ET.Element) -> int:
         try:
-            votes = int((r.findtext('votes') or '0').replace(',', ''))
+            return int((rating.findtext('votes') or '0').replace(',', ''))
         except (ValueError, TypeError):
-            votes = 0
+            return 0
 
-        if votes > max_votes:
-            max_votes = votes
-            max_rating = r
-            try:
-                max_value = float(r.findtext('value') or 0)
-            except ValueError:
-                max_value = 0.0
+    max_votes = max(vote_count(rating) for rating in ratings)
+    top_ratings = [rating for rating in ratings if vote_count(rating) == max_votes]
+    preferred_names = ('imdb', 'themoviedb')
+    max_rating = next(
+        (rating for name in preferred_names for rating in top_ratings if rating.get('name') == name),
+        top_ratings[0],
+    )
 
-    old_default = None
-    for r in ratings:
-        if r.get('default') == 'true':
-            old_default = r.get('name')
+    try:
+        max_value = float(max_rating.findtext('value') or 0)
+    except (ValueError, TypeError):
+        max_value = 0.0
 
-    # Remove default="true" from all ratings
-    for r in ratings:
-        if r.get('default'):
-            r.attrib.pop('default', None)
-
-    # Set default="true" only on the highest-votes entry
-    new_default = None
-    if max_rating is not None:
-        max_rating.set('default', 'true')
-        new_default = max_rating.get('name')
-
-    changed = old_default != new_default
-    return changed, new_default, max_value, max_votes
+    old_default = next(
+        (rating.get('name') for rating in ratings if rating.get('default') == 'true'),
+        None,
+    )
+    for rating in ratings:
+        rating.attrib.pop('default', None)
+    max_rating.set('default', 'true')
+    new_default = max_rating.get('name')
+    return old_default != new_default, new_default, max_value, max_votes
 
 
 def update_nfo_updated_date(root: ET.Element) -> None:

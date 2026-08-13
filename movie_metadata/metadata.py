@@ -1109,6 +1109,9 @@ def extract_log_meta_year_and_countries(
         if year_fallback and country_hint_matches and word_count <= 20:
             txt_year = year_fallback.group(1)
             txt_country_list = split_country_list_func("/".join(country_hint_matches))
+            bracketed_text_match = re.search(r"\(([^)]*)\)", line)
+            if bracketed_text_match:
+                bracketed_text_from_infoline = bracketed_text_match.group(1)
             if cfg and getattr(cfg, 'print_recognized_meta_data', False):
                 path_info = file_path or ''
                 print(f"RECOGNIZED LOG META: {path_info} -> year={txt_year!r} countries={txt_country_list!r} source=LogLooseHints\n  Line=<{line}>")
@@ -1158,7 +1161,7 @@ def _extract_log_metadata(base_path: str) -> dict[str, str | None | list[str]] |
     lines = _slice_log_lines_for_metadata(lines)
 
     result: dict[str, str | None | list[str]] = {"title": None, "year": None, "description": "", "duration": None,
-              "channel": None, "genre": None, "country": None}
+              "channel": None, "genre": None, "country": None, "bracketed_text_from_infoline": None}
 
     if not lines:
         return result
@@ -1168,13 +1171,15 @@ def _extract_log_metadata(base_path: str) -> dict[str, str | None | list[str]] |
 
     _meta_res = extract_log_meta_year_and_countries(lines)
     if _meta_res is None:
-        meta_year, meta_countries, meta_country_keys, meta_genre, _bracketed_text, meta_line = (None, [], set(), None, None, None)
+        meta_year, meta_countries, meta_country_keys, meta_genre, bracketed_text, meta_line = (None, [], set(), None, None, None)
     else:
-        meta_year, meta_countries, meta_country_keys, meta_genre, _bracketed_text, meta_line = _meta_res
+        meta_year, meta_countries, meta_country_keys, meta_genre, bracketed_text, meta_line = _meta_res
     if meta_year is not None:
         result["year"] = meta_year
     if meta_countries:
         result["country"] = "/".join(meta_countries)
+    if bracketed_text:
+        result["bracketed_text_from_infoline"] = bracketed_text
     if meta_genre is not None:
         result["genre"] = meta_genre
 

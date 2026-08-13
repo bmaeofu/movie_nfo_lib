@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import replace
 
-from movie_metadata.apis import fetch_tmdb_movie_bundle, search_tmdb_by_title
+from movie_metadata.apis import fetch_tmdb_bundle, search_tmdb_by_title
 from movie_metadata.config import RunConfig
 from movie_metadata.llm import compare_nfo_with_external, smart_compare_cached
 from movie_metadata.nfo_xml import build_nfo_root_from_tmdb_detail
@@ -311,7 +311,7 @@ def find_matching_candidate_with_year_fallback(
                         try:
                             for cand in relaxed_list:
                                 cand_id = cand.get('id')
-                                bundle = fetch_tmdb_movie_bundle(cand_id, current_plot=cand.get('overview')) or {}
+                                bundle = fetch_tmdb_bundle(cand_id, media_type=cand.get('media_type', 'movie'), current_plot=cand.get('overview')) or {}
                                 cand_title = (
                                     (bundle.get('detail') or {}).get('title')
                                     or (bundle.get('detail') or {}).get('original_title')
@@ -449,7 +449,7 @@ def find_matching_candidate_with_year_fallback(
                     log_file.write(eval_msg + '\n')
 
                 # Volldetails von TMDb holen (Laufzeit, Länder, Credits)
-                bundle = fetch_tmdb_movie_bundle(candidate_id) or {}
+                bundle = fetch_tmdb_bundle(candidate_id, media_type=c.get('media_type', 'movie')) or {}
                 detail = bundle.get('detail') or {}
 
                 # In-Memory-NFO aus TMDb-Daten bauen und per compare_nfo_with_external bewerten
@@ -574,8 +574,10 @@ def find_matching_candidate_with_year_fallback(
                         # compare_nfo_with_external on a freshly built in-memory NFO.
                         try:
                             cid = near_best_candidate.get('id')
-                            bundle = fetch_tmdb_movie_bundle(
-                                cid, current_plot=near_best_candidate.get('overview')
+                            bundle = fetch_tmdb_bundle(
+                                cid,
+                                media_type=near_best_candidate.get('media_type', 'movie'),
+                                current_plot=near_best_candidate.get('overview')
                             ) or {}
                             temp_nfo_root = build_nfo_root_from_tmdb_detail(
                                 bundle.get('detail') or {}
@@ -663,8 +665,10 @@ def find_matching_candidate_with_year_fallback(
             # per-candidate accept threshold.
             try:
                 cid = near_best_candidate.get('id')
-                bundle = fetch_tmdb_movie_bundle(
-                    cid, current_plot=near_best_candidate.get('overview')
+                bundle = fetch_tmdb_bundle(
+                    cid,
+                    media_type=near_best_candidate.get('media_type', 'movie'),
+                    current_plot=near_best_candidate.get('overview')
                 ) or {}
                 temp_nfo_root = build_nfo_root_from_tmdb_detail(bundle.get('detail') or {})
                 final_scoring_cfg = replace(
@@ -809,8 +813,10 @@ def find_matching_candidate_by_title_contains_plot_fallback(
             if not matches_title:
                 continue
 
-            tmdb_bundle = fetch_tmdb_movie_bundle(
-                candidate.get("id"), current_plot=candidate.get("overview")
+            tmdb_bundle = fetch_tmdb_bundle(
+                candidate.get("id"),
+                media_type=candidate.get("media_type", "movie"),
+                current_plot=candidate.get("overview")
             ) or {}
             tmdb_detail = (tmdb_bundle or {}).get("detail") or {}
             candidate_plot = (

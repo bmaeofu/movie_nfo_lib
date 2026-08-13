@@ -5,8 +5,8 @@ All functions extracted from add_rating.py with exact behavior preserved.
 
 import os
 import re
+import unicodedata
 from difflib import SequenceMatcher
-
 
 def normalize_title(title: str | None) -> str:
     """Lowercase, strip punctuation/whitespace, return empty string for falsy input."""
@@ -84,3 +84,22 @@ def add_title_candidate(candidates: list[str], raw_title: str | None) -> None:
     value = str(raw_title).strip()
     if value and value not in candidates:
         candidates.append(value)
+
+def add_title_candidate_variants(candidates: list[str], raw_title: str | None) -> None:
+    """Add title, hyphen parts, and German umlaut spelling variants."""
+    add_title_candidate(candidates, raw_title)
+    if raw_title is None:
+        return
+    value = str(raw_title).strip()
+    for part in re.split(r"\s+[-–—:]\s+", value):
+        add_title_candidate(candidates, part)
+    transliterated = value.translate(str.maketrans({
+        "ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss",
+    }))
+    add_title_candidate(candidates, transliterated)
+    ascii_title = re.sub(r"[\u0300-\u036f]", "", unicodedata.normalize("NFKD", value))
+    add_title_candidate(candidates, ascii_title)
+    for part in re.split(r"\s+[-–—:]\s+", transliterated):
+        add_title_candidate(candidates, part)
+    for part in re.split(r"\s+[-–—:]\s+", ascii_title):
+        add_title_candidate(candidates, part)
