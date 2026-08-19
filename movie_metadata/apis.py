@@ -127,7 +127,7 @@ def search_tmdb_by_title(title, year=None, language="de-DE"):
             (item.get("release_date") or "")[:4]
             for item in movie_results
         }
-        if movie_results and (not year or str(year) in movie_years):
+        if movie_results and year and str(year) in movie_years:
             for item in movie_results:
                 item.setdefault("media_type", "movie")
             return movie_results
@@ -143,7 +143,9 @@ def search_tmdb_by_title(title, year=None, language="de-DE"):
             item.setdefault("original_title", item.get("original_name"))
             item.setdefault("release_date", item.get("first_air_date"))
             item["media_type"] = "tv"
-        return tv_results or movie_results
+        for item in movie_results:
+            item.setdefault("media_type", "movie")
+        return tv_results + movie_results
     except Exception:
         return []
 

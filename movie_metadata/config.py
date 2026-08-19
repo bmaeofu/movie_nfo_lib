@@ -59,6 +59,7 @@ class RunConfig:
     # (only relevant together with create_missing_nfo).
     create_missing_nfo_skip_series: bool = False
     no_fallback_without_year: bool = False  # Disable fallback searches without year filter
+    scan_all: bool = False  # --scan-all: bypass the positive-selection genre filter
     max_year_offset: int = 4  # Max. ±N Jahre bei Suche wenn txt_year nicht passt
     llm_candidate_min_score: float = 3.0  # min nfo_score required to invoke LLM plot comparison
     # Start token budget for deep LLM calls (used when initial_max_tokens is None)

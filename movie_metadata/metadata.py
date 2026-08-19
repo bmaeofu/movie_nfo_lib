@@ -12,8 +12,24 @@ import os
 import re
 import unicodedata
 
+import yaml
+
 from movie_metadata.config import RunConfig
 from movie_metadata.text_utils import extract_description, read_text
+
+
+def _bracketed_title(match: re.Match | None) -> str | None:
+    """Return the bracketed text as an alternative-title candidate.
+
+    A bracketed expression consisting only of digits is a year (e.g. "(2020)"),
+    never an alternative title, so it returns None.
+    """
+    if match is None:
+        return None
+    value = (match.group(1) or "").strip()
+    if value.isdigit():
+        return None
+    return value or None
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +166,8 @@ TYPE2_COUNTRY_YEAR_FALLBACK_PATTERN = re.compile(
 )
 
 # Match a 4-digit year but ignore decade forms like '1980er' or '1980er-Jahre'
-YEAR_FOUR_RE = re.compile(r'(?:19|20)\d{2}(?!\s*er\b|\s*er-)', re.IGNORECASE)
+# Match a standalone 4-digit year, not the year suffix of a date such as 16.09.2025.
+YEAR_FOUR_RE = re.compile(r'(?<![\d./-])(?:19|20)\d{2}(?!\s*er\b|\s*er-)', re.IGNORECASE)
 
 LOG_META_SKIP_LINE_PATTERN = re.compile(
     r'(?:\d{2}\.\d{2}\.\d{4}|\d{2}:\d{2}\.\.\d{2}:\d{2}|\d{2}:\d{2}:\d{2}\s+(?:Start|Stop)\b|\b(?:Video|Audio|Errors?|Total Size)\b)',
@@ -585,7 +602,7 @@ def extract_txt_meta_year_and_countries(
         info_check = re.sub(r'^\s*FSK\s*\d+\s*', '', info_line, flags=re.IGNORECASE)
         if (TXT_META_PATTERN.search(info_check) or TYPE2_GENRE_COUNTRY_YEAR_PATTERN.search(info_check) or YEAR_FOUR_RE.search(info_check)):
             meta_candidates.append(info_line)
-        else:
+        elif not re.search(r'\b\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}\b', info_check):
             meta_candidates.append(info_line)
             if description_meta_line:
                 meta_candidates.append(description_meta_line)
@@ -607,8 +624,9 @@ def extract_txt_meta_year_and_countries(
         s = re.sub(r'\s+[-–—]\s+.*$', '', s).strip()
         s = re.sub(r'\s*\([^)]*\)\s*$', '', s).strip()
         s = re.sub(r'(?i)deutsche\s+demokratische\s+republik', 'DDR', s)
-
-        m_year_first = re.search(r'(?:19|20)\d{2}', s)
+        m_year_first = YEAR_FOUR_RE.search(s)
+        if re.search(r'\b\d{1,2}\.\d{1,2}\.(?:19|20)\d{2}\b', s):
+            return None, []
 
         proc = s
         proc = re.sub(r'\([^)]*\)', ' ', proc)
@@ -992,7 +1010,7 @@ def extract_log_meta_year_and_countries(
             txt_year = m_meta.group('year')
             bracketed_text_match = re.search(r"\(([^)]*)\)", timer_value)
             if bracketed_text_match:
-                bracketed_text_from_infoline = bracketed_text_match.group(1)
+                bracketed_text_from_infoline = _bracketed_title(bracketed_text_match)
             timer_matched = True
             matched_meta_line = f"TimerName: {timer_value}"
             if cfg and getattr(cfg, 'print_recognized_meta_data', False):
@@ -1029,7 +1047,7 @@ def extract_log_meta_year_and_countries(
             timer_value = re.sub(r'^\s*Timer Name\s*:\s*', '', timer_name_line, flags=re.IGNORECASE).strip()
             bracketed_text_match = re.search(r"\(([^)]*)\)", timer_value)
             if bracketed_text_match:
-                bracketed_text_from_infoline = bracketed_text_match.group(1)
+                bracketed_text_from_infoline = _bracketed_title(bracketed_text_match)
         if cfg and getattr(cfg, 'print_recognized_meta_data', False):
             path_info = file_path or ''
             print(f"RECOGNIZED LOG META: {path_info} -> year={txt_year!r} countries={txt_country_list!r} source=Type1Log\n  TimerName=<{timer_value if timer_name_line else ''}>")
@@ -1048,7 +1066,7 @@ def extract_log_meta_year_and_countries(
             txt_year = m_type2.group('year')
             bracketed_text_match = re.search(r"\(([^)]*)\)", line)
             if bracketed_text_match:
-                bracketed_text_from_infoline = bracketed_text_match.group(1)
+                bracketed_text_from_infoline = _bracketed_title(bracketed_text_match)
             if cfg and getattr(cfg, 'print_recognized_meta_data', False):
                 path_info = file_path or ''
                 print(f"RECOGNIZED LOG META: {path_info} -> year={txt_year!r} countries={txt_country_list!r} source=Type2\n  Line=<{line}>")
@@ -1081,7 +1099,7 @@ def extract_log_meta_year_and_countries(
             txt_year = m_strict.group(2)
             bracketed_text_match = re.search(r"\(([^)]*)\)", line)
             if bracketed_text_match:
-                bracketed_text_from_infoline = bracketed_text_match.group(1)
+                bracketed_text_from_infoline = _bracketed_title(bracketed_text_match)
             if cfg and getattr(cfg, 'print_recognized_meta_data', False):
                 path_info = file_path or ''
                 print(f"RECOGNIZED LOG META: {path_info} -> year={txt_year!r} countries={txt_country_list!r} source=LogStrict\n  Line=<{line}>")
@@ -1096,7 +1114,7 @@ def extract_log_meta_year_and_countries(
                 txt_year = m_meta.group(2)
                 bracketed_text_match = re.search(r"\(([^)]*)\)", line)
                 if bracketed_text_match:
-                    bracketed_text_from_infoline = bracketed_text_match.group(1)
+                    bracketed_text_from_infoline = _bracketed_title(bracketed_text_match)
                 if cfg and getattr(cfg, 'print_recognized_meta_data', False):
                     path_info = file_path or ''
                     print(f"RECOGNIZED LOG META: {path_info} -> year={txt_year!r} countries={txt_country_list!r} source=LogPattern\n  Line=<{line}>")
@@ -1111,7 +1129,7 @@ def extract_log_meta_year_and_countries(
             txt_country_list = split_country_list_func("/".join(country_hint_matches))
             bracketed_text_match = re.search(r"\(([^)]*)\)", line)
             if bracketed_text_match:
-                bracketed_text_from_infoline = bracketed_text_match.group(1)
+                bracketed_text_from_infoline = _bracketed_title(bracketed_text_match)
             if cfg and getattr(cfg, 'print_recognized_meta_data', False):
                 path_info = file_path or ''
                 print(f"RECOGNIZED LOG META: {path_info} -> year={txt_year!r} countries={txt_country_list!r} source=LogLooseHints\n  Line=<{line}>")
@@ -1161,7 +1179,8 @@ def _extract_log_metadata(base_path: str) -> dict[str, str | None | list[str]] |
     lines = _slice_log_lines_for_metadata(lines)
 
     result: dict[str, str | None | list[str]] = {"title": None, "year": None, "description": "", "duration": None,
-              "channel": None, "genre": None, "country": None, "bracketed_text_from_infoline": None}
+              "channel": None, "genre": None, "country": None, "bracketed_text_from_infoline": None,
+              "info_line": ""}
 
     if not lines:
         return result
@@ -1182,6 +1201,8 @@ def _extract_log_metadata(base_path: str) -> dict[str, str | None | list[str]] |
         result["bracketed_text_from_infoline"] = bracketed_text
     if meta_genre is not None:
         result["genre"] = meta_genre
+    if meta_line:
+        result["info_line"] = meta_line
 
     # Z1: "ZDF HD 05.02.2012" or "3sat HD (AC3,ger) 29.10.2014"
     line1 = lines[0] if len(lines) > 0 else ""
@@ -1368,11 +1389,10 @@ def extract_txt_metadata(base_path: str) -> dict[str, str | None | list[str]] | 
                     if g:
                         result["genre"] = g
 
-    # Extract bracketed text from info_line
+    # Extract bracketed text from info_line (skips purely numeric years)
     if info_line and result["bracketed_text_from_infoline"] is None:
         bracketed_match = re.search(r"\(([^)]*)\)", info_line)
-        if bracketed_match:
-            result["bracketed_text_from_infoline"] = bracketed_match.group(1)
+        result["bracketed_text_from_infoline"] = _bracketed_title(bracketed_match)
 
     for line in lines:
         if line.startswith("Title="):
@@ -1400,3 +1420,68 @@ def extract_txt_metadata(base_path: str) -> dict[str, str | None | list[str]] | 
             result["year"] = log_meta["year"]
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# Positive-selection movie genre filter (shared by Scraper and add_missing_md)
+# ---------------------------------------------------------------------------
+
+# Default positive-selection keywords. A movie_genres.yaml next to the working
+# directory (or in the scanned source dir) overrides this list.
+DEFAULT_MOVIE_GENRES: list[str] = [
+    "spielfilm", "animationsfilm", "experimentalfilm", "kurzfilm", "drama",
+    "komödie", "actionfilm", "thriller", "horrorfilm", "science-fiction",
+    "fantasyfilm", "liebesfilm", "kriminalfilm", "abenteuerfilm", "western",
+    "historienfilm", "kriegsfilm", "musikfilm", "musical", "biografie",
+    "mystery", "psychothriller", "heimatfilm", "katastrophenfilm", "fernsehfilm",
+]
+
+
+def load_movie_genres(source_dir: str | None = None) -> list[str] | None:
+    """Return the positive-selection genre keywords.
+
+    Reads movie_genres.yaml from <source_dir>/ then ./ when present. When no
+    config file exists, returns the DEFAULT_MOVIE_GENRES list. Returns None only
+    when an explicit config exists but fails to parse (filter disabled).
+    """
+    candidates = [os.path.join(source_dir, "movie_genres.yaml")] if source_dir else []
+    candidates.append("movie_genres.yaml")
+    for candidate_path in candidates:
+        if os.path.exists(candidate_path):
+            try:
+                with open(candidate_path, "r", encoding="utf-8") as fh:
+                    data = yaml.safe_load(fh) or {}
+                if isinstance(data, list):
+                    kw = data
+                else:
+                    kw = data.get("movie_genres") or []
+                parsed = [str(k).strip().lower() for k in (kw or []) if str(k).strip()]
+                return parsed if parsed else list(DEFAULT_MOVIE_GENRES)
+            except Exception:
+                return None
+    return list(DEFAULT_MOVIE_GENRES)
+
+
+def is_movie_genre_match(info_line: str | None, description_meta_line: str | None,
+                         movie_genres: list[str] | None) -> bool:
+    """Return True when the metadata line matches at least one positive genre keyword.
+
+    A keyword also matches its genre root (minus a trailing '-film'/'film'),
+    so 'Abenteuerfilm' also matches a metadata line reading 'Abenteuer'.
+    When no metadata line is available, return True (positive selection cannot apply).
+    """
+    if not movie_genres:
+        return True
+    meta_line = (
+        f"{info_line or ''} {description_meta_line or ''}"
+    ).strip()
+    if not meta_line:
+        return True
+    meta_lower = meta_line.lower()
+    for kw in movie_genres:
+        if kw in meta_lower:
+            return True
+        root = re.sub(r"-?film$", "", kw)
+        if len(root) >= 4 and root in meta_lower:
+            return True
+    return False
