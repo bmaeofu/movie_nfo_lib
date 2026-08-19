@@ -25,7 +25,7 @@ LLM_TIMEOUT = float(os.environ.get("ADD_RATING_LLM_TIMEOUT", "2.0"))
 
 # FASTMODEL = "llama3:8b-instruct-q4_0"
 FASTMODEL: str | None = None
-DEEPMODEL: str | None = os.environ.get("OLLAMA_MODEL", "llama3:8b-instruct-q5_K_M")
+DEEPMODEL: str | None = os.environ.get("OLLAMA_MODEL", "") or None
 # DEEPMODEL = "DeepSeek-R1:14B"
 
 max_tokens_fast: int = 50
