@@ -10,9 +10,9 @@ class APILimitReachedException(Exception):
     pass
 
 
-OMDB_API_KEY = "d55a5226"
-TMDB_API_KEY = "58b198f403eca0097a8650ffbe1df9d4"
-TRAKT_KEY = "ef9d5b80c7cc6b4229c54bb9185bfc44fc85344366427f12ffeca813c1f7b31b"
+OMDB_API_KEY = os.environ.get("OMDB_API_KEY", "")
+TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "")
+TRAKT_KEY = os.environ.get("TRAKT_KEY", "")
 
 # Debug flag to enable verbose LLM client selection logs
 DEBUG_LLM_SELECTION = os.environ.get("ADD_RATING_DEBUG_LLM", "0") == "1"
@@ -25,7 +25,7 @@ LLM_TIMEOUT = float(os.environ.get("ADD_RATING_LLM_TIMEOUT", "2.0"))
 
 # FASTMODEL = "llama3:8b-instruct-q4_0"
 FASTMODEL: str | None = None
-DEEPMODEL: str | None = "llama3:8b-instruct-q5_K_M"
+DEEPMODEL: str | None = os.environ.get("OLLAMA_MODEL", "llama3:8b-instruct-q5_K_M")
 # DEEPMODEL = "DeepSeek-R1:14B"
 
 max_tokens_fast: int = 50

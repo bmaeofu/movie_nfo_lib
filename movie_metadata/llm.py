@@ -50,11 +50,11 @@ from movie_metadata.metadata import (
 # ---------------------------------------------------------------------------
 CLIENTS: dict[str, dict[str, Any]] = {
     "mmdg": {
-        "base_url": "http://192.168.178.65:11434/v1",
+        "base_url": os.environ.get("OLLAMA_BASE_URL", "http://192.168.178.65:11434/v1"),
         "api_key": "ollama",
     },
     "unraid": {
-        "base_url": "http://192.168.178.75:11434/v1",
+        "base_url": os.environ.get("OLLAMA_BASE_URL_FALLBACK", "http://192.168.178.75:11434/v1"),
         "api_key": "ollama",
     },
 }
