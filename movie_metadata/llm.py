@@ -49,17 +49,17 @@ from movie_metadata.metadata import (
 # Client meta info for probes and selection
 # ---------------------------------------------------------------------------
 CLIENTS: dict[str, dict[str, Any]] = {
-    "mmdg": {
+    "ollama_instance": {
         "base_url": os.environ.get("OLLAMA_BASE_URL", ""),
         "api_key": "ollama",
     },
-    "unraid": {
+    "fallback_ollama_instance": {
         "base_url": os.environ.get("OLLAMA_BASE_URL_FALLBACK", ""),
         "api_key": "ollama",
     },
 }
-PREFERRED: str = "mmdg"
-FALLBACK: str = "unraid"
+PREFERRED: str = "ollama_instance"
+FALLBACK: str = "fallback_ollama_instance"
 
 # Instantiate OpenAI client objects from the base_url/api_key entries
 for _k, _info in list(CLIENTS.items()):
