@@ -4,7 +4,7 @@ import tempfile
 import pytest
 from movie_metadata.text_utils import (
     read_text, has_min_words, normalize_title, similarity,
-    parse_runtime, extract_description, add_title_candidate,
+    parse_runtime, extract_description, add_title_candidate, add_title_candidate_variants,
 )
 
 
@@ -124,3 +124,17 @@ class TestAddTitleCandidate:
         candidates = []
         add_title_candidate(candidates, "  hello  ")
         assert candidates == ["hello"]
+
+
+class TestAddTitleCandidateVariants:
+    def test_colon_rest_added(self):
+        # 'Karl Ploberger: Der Frühling ist wieder da' → Teil nach dem Doppelpunkt
+        # wird als zusätzlicher Suchtitel aufgenommen.
+        candidates = []
+        add_title_candidate_variants(candidates, "Karl Ploberger: Der Frühling ist wieder da")
+        assert "Der Frühling ist wieder da" in candidates
+
+    def test_no_colon_no_rest(self):
+        candidates = []
+        add_title_candidate_variants(candidates, "Ein Film ohne Doppelpunkt")
+        assert all(":" not in c for c in candidates)

@@ -86,11 +86,16 @@ def add_title_candidate(candidates: list[str], raw_title: str | None) -> None:
         candidates.append(value)
 
 def add_title_candidate_variants(candidates: list[str], raw_title: str | None) -> None:
-    """Add title, hyphen parts, and German umlaut spelling variants."""
+    """Add title, hyphen parts, colon-rest, and German umlaut spelling variants."""
     add_title_candidate(candidates, raw_title)
     if raw_title is None:
         return
     value = str(raw_title).strip()
+    # Teil nach dem Doppelpunkt als eigenen Suchtitel (z. B. 'Titel: Rest' → 'Rest').
+    # Relevant für .txt-Titles wie 'Karl Ploberger: Der Frühling ist wieder da'.
+    colon_idx = value.rfind(":")
+    if colon_idx != -1:
+        add_title_candidate(candidates, value[colon_idx + 1:].strip())
     for part in re.split(r"\s+[-–—:]\s+", value):
         add_title_candidate(candidates, part)
     transliterated = value.translate(str.maketrans({
