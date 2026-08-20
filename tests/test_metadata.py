@@ -101,3 +101,10 @@ class TestIsProbablyEpisode:
 
     def test_plain_movie(self):
         assert is_probably_episode_filename("The Matrix") is False
+
+    def test_dot_in_title_s01_e01(self):
+        # Punkt im Titel (Mr.) darf splitext nicht abschneiden.
+        assert is_probably_episode_filename("Der Verdacht des Mr. Whicher (S01_E01)") is True
+
+    def test_dot_in_title_with_extension(self):
+        assert is_probably_episode_filename("Der Verdacht des Mr. Whicher (S01_E01).mkv") is True

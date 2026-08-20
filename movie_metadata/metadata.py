@@ -54,6 +54,14 @@ _EPISODE_PATTERNS_RE = [
 ]
 
 
+# Bekannte Video-Dateiendungen. Nur diese werden für die Episoden-Erkennung
+# entfernt; ein Punkt im Titel (z. B. 'Mr.') wird NICHT als Endung gewertet.
+_VIDEO_EXTENSIONS = (
+    ".mkv", ".mp4", ".avi", ".m4v", ".ts", ".mov", ".wmv", ".flv",
+    ".webm", ".mpg", ".mpeg", ".divx", ".m2ts", ".vob", ".ogm",
+)
+
+
 def is_probably_episode_filename(name: str) -> bool:
     """Return True if the filename stem looks like a series episode.
 
@@ -69,7 +77,12 @@ def is_probably_episode_filename(name: str) -> bool:
     NOT matched:
     - (2011) at the very end of the stem -> year, not episode
     """
-    stem = os.path.splitext(name)[0]
+    stem = name
+    lower = name.lower()
+    for ext in _VIDEO_EXTENSIONS:
+        if lower.endswith(ext):
+            stem = name[: -len(ext)]
+            break
     for pat in _EPISODE_PATTERNS_RE:
         if pat.search(stem):
             return True
