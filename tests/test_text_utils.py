@@ -138,3 +138,14 @@ class TestAddTitleCandidateVariants:
         candidates = []
         add_title_candidate_variants(candidates, "Ein Film ohne Doppelpunkt")
         assert all(":" not in c for c in candidates)
+
+    def test_generic_hyphen_part_excluded(self):
+        # 'Der Film' als generischer Untertitel-Füller ergibt keinen Sinn als Suchtitel.
+        candidates = []
+        add_title_candidate_variants(candidates, "Anna und die wilde Hilde - Der Film")
+        assert "Der Film" not in candidates
+
+    def test_meaningful_hyphen_part_kept(self):
+        candidates = []
+        add_title_candidate_variants(candidates, "Flug in die Nacht - Das Unglück von Überlingen")
+        assert "Das Unglück von Überlingen" in candidates

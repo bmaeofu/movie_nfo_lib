@@ -85,6 +85,25 @@ def add_title_candidate(candidates: list[str], raw_title: str | None) -> None:
     if value and value not in candidates:
         candidates.append(value)
 
+# Generische Untertitel-Füller, die als Suchbegriff keinen Sinn ergeben (z. B. 'Der Film').
+_GENERIC_TITLE_PARTS = {
+    "der film", "der trailer", "der kurzfilm", "der fernsehfilm", "der abendfüllende film",
+    "die serie", "die miniserie", "der zweiteiler", "der mehrteiler", "der pilot",
+    "das special", "die dokumentation", "der trailer",
+    "teil 1", "teil 2", "teil 3", "teil i", "teil ii", "teil iii",
+    "part 1", "part 2", "part 3", "part i", "part ii",
+    "folge 1", "folge 2", "folge 3", "staffel 1", "staffel 2",
+}
+
+def _is_generic_title_part(part: str) -> bool:
+    return normalize_title(part) in _GENERIC_TITLE_PARTS
+
+def _add_split_parts(candidates: list[str], value: str) -> None:
+    """Fügt durch '-/:/–' getrennte Teile hinzu, aber keine generischen Füller."""
+    for part in re.split(r"\s+[-–—:]\s+", value):
+        if not _is_generic_title_part(part):
+            add_title_candidate(candidates, part)
+
 def add_title_candidate_variants(candidates: list[str], raw_title: str | None) -> None:
     """Add title, hyphen parts, colon-rest, and German umlaut spelling variants."""
     add_title_candidate(candidates, raw_title)
@@ -95,16 +114,15 @@ def add_title_candidate_variants(candidates: list[str], raw_title: str | None) -
     # Relevant für .txt-Titles wie 'Karl Ploberger: Der Frühling ist wieder da'.
     colon_idx = value.rfind(":")
     if colon_idx != -1:
-        add_title_candidate(candidates, value[colon_idx + 1:].strip())
-    for part in re.split(r"\s+[-–—:]\s+", value):
-        add_title_candidate(candidates, part)
+        rest = value[colon_idx + 1:].strip()
+        if not _is_generic_title_part(rest):
+            add_title_candidate(candidates, rest)
+    _add_split_parts(candidates, value)
     transliterated = value.translate(str.maketrans({
         "ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue", "ß": "ss",
     }))
     add_title_candidate(candidates, transliterated)
     ascii_title = re.sub(r"[\u0300-\u036f]", "", unicodedata.normalize("NFKD", value))
     add_title_candidate(candidates, ascii_title)
-    for part in re.split(r"\s+[-–—:]\s+", transliterated):
-        add_title_candidate(candidates, part)
-    for part in re.split(r"\s+[-–—:]\s+", ascii_title):
-        add_title_candidate(candidates, part)
+    _add_split_parts(candidates, transliterated)
+    _add_split_parts(candidates, ascii_title)
