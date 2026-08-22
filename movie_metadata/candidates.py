@@ -132,7 +132,7 @@ def find_matching_candidate_with_year_fallback(
             sims.append(similarity(title_input, candidate_original_title))
         return max(sims) if sims else 0.0
 
-    msg = f"RESCRAPE SEARCH: Year fallback search (max_offset={max_year_offset}, txt_year={txt_year})"
+    msg = f"SEARCH (mit Jahr-Fallback): txt_year={txt_year}, max_offset={max_year_offset}"
     print(msg)
     if outfile:
         outfile.write(msg + '\n')
