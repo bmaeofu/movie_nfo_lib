@@ -58,7 +58,7 @@ class RunConfig:
     # When True, skip video files whose names contain episode indicators
     # (only relevant together with create_missing_nfo).
     create_missing_nfo_skip_series: bool = False
-    no_fallback_without_year: bool = False  # Disable fallback searches without year filter
+    yearless_fallback: bool = False  # Nur aktivieren, wenn der Jahr-lose TMDB-Fallback erlaubt sein soll (--yearless-fallback)
     scan_all: bool = False  # --scan-all: bypass the positive-selection genre filter
     max_year_offset: int = 2  # Max. ±N Jahre bei Suche wenn txt_year nicht passt (reduziert wiederholte TMDb-Suchen)
     llm_candidate_min_score: float = 3.0  # min nfo_score required to invoke LLM plot comparison

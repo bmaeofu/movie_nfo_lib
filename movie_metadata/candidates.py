@@ -265,7 +265,7 @@ def find_matching_candidate_with_year_fallback(
             # If filtering removed all candidates, try the relaxed fallback using the
             # already-fetched raw TMDb results instead of re-calling the API (avoids
             # duplicate search log lines and extra requests).
-            if not candidates_for_year and len(filtered_candidates) == 0 and not cfg.no_fallback_without_year:
+            if not candidates_for_year and len(filtered_candidates) == 0 and cfg.yearless_fallback:
                 fallback_raw = candidates_for_year_raw
                 if fallback_raw:
                     relaxed_list = []
@@ -775,7 +775,7 @@ def find_matching_candidate_by_title_contains_plot_fallback(
         log_file.write(msg + '\n')
 
     cfg = cfg or RunConfig()
-    if cfg.no_fallback_without_year:
+    if not cfg.yearless_fallback:
         return None, None
 
     candidates = search_tmdb_candidates_for_titles(
