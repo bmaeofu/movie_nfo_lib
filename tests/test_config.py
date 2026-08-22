@@ -13,3 +13,7 @@ class TestRunConfigDefaults:
     def test_yearless_fallback_default_is_false(self):
         # Jahr-loser TMDB-Fallback ist default AUS (nur via --yearless-fallback aktivierbar).
         assert RunConfig().yearless_fallback is False
+
+    def test_multilevel_query_default_is_false(self):
+        # Default ist die neue Einzel-Query-Strategie; die alte per-Jahr nur via --multilevel-query.
+        assert RunConfig().multilevel_query is False

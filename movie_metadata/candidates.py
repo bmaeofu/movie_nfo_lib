@@ -729,6 +729,172 @@ def find_matching_candidate_with_year_fallback(
             devnull_file.close()
 
 
+def _evaluate_title_contains_candidates(
+    candidates,
+    titles_to_try,
+    txt_description,
+    outfile,
+    log_file,
+    min_plot_words,
+    base_path,
+    scoring_cfg,
+    threshold,
+):
+    """Bewertet vorab geladene Kandidaten per Title-Contains + Plot-Länge (Fallback)."""
+    def _matches(candidate, raw_titles):
+        cand_titles = []
+        for value in (candidate.get("title"), candidate.get("original_title")):
+            n = normalize_title(value or "")
+            if n:
+                cand_titles.append(n)
+        if not cand_titles:
+            return False, None
+        for raw in raw_titles or []:
+            n = normalize_title(raw or "")
+            if not n:
+                continue
+            for ct in cand_titles:
+                if n in ct or ct in n:
+                    return True, n
+        return False, None
+
+    best_candidate, best_score = None, -1.0
+    devnull_file = None
+    try:
+        devnull_file = open(os.devnull, "w")
+        for c in candidates:
+            candidate_title = (c.get("title") or "").strip()
+            candidate_year = (c.get("release_date") or "")[:4] or "?"
+            matches, _matched = _matches(c, titles_to_try)
+            if not matches:
+                continue
+            tmdb_bundle = fetch_tmdb_bundle(c.get("id"), media_type=c.get("media_type", "movie"))
+            tmdb_detail = (tmdb_bundle or {}).get("detail") or {}
+            candidate_plot = ((tmdb_bundle or {}).get("plot") or tmdb_detail.get("overview") or "").strip()
+            if not has_min_words(candidate_plot, min_plot_words):
+                continue
+            temp_nfo_root = build_nfo_root_from_tmdb_detail(tmdb_detail)
+            nfo_score, _plot_sim, _, _status, _expl = compare_nfo_with_external(
+                temp_nfo_root, base_path, devnull_file, devnull_file, scoring_cfg,
+            )
+            if nfo_score >= threshold:
+                return c, nfo_score
+            if nfo_score > best_score:
+                best_score, best_candidate = nfo_score, c
+    finally:
+        if devnull_file is not None:
+            devnull_file.close()
+    return best_candidate, best_score
+
+
+def find_matching_candidate_single_query(
+    titles_to_try,
+    txt_year,
+    txt_description,
+    outfile,
+    log_file,
+    min_plot_words=10,
+    *,
+    base_path,
+    cfg: RunConfig | None = None,
+):
+    """NEUE Standard-Suche: EIN no-year Query über alle Titel, lokale Jahr-Filterung.
+
+    Ersetzt die per-Jahr-Queries (5 pro Titel) durch einen einzigen no-year Call und
+    filtert lokal anhand der echten release_date (txt_year ± max_year_offset).
+    Optional (cfg.yearless_fallback) folgt der Jahr-lose Title-Contains-Fallback auf
+    denselben bereits geladenen Kandidaten.
+    """
+    cfg = cfg or RunConfig()
+    offset = cfg.max_year_offset
+    threshold = float(getattr(cfg, "low_score_threshold", 12.0))
+    min_title_similarity = 0.55
+
+    def _emit(msg):
+        print(msg)
+        if outfile:
+            outfile.write(msg + "\n")
+        if log_file:
+            log_file.write(msg + "\n")
+
+    def _release_year(c):
+        y = (c.get("release_date") or "")[:4]
+        return int(y) if y.isdigit() else None
+
+    def _title_similarity(c):
+        ct = (c.get("title") or "").strip()
+        co = (c.get("original_title") or "").strip()
+        best = 0.0
+        for t in titles_to_try or []:
+            best = max(best, similarity(t, ct), similarity(t, co))
+        return best
+
+    if txt_year is not None:
+        _emit(f"SINGLE-QUERY: no-year Suche (txt_year={txt_year}, ±{offset})")
+    else:
+        _emit("SINGLE-QUERY: no-year Suche (ohne txt_year)")
+
+    # 1) EIN no-year Query über alle Titel-Varianten
+    all_candidates = search_tmdb_candidates_for_titles(
+        titles_to_try, None, outfile=outfile, log_file=log_file,
+    )
+    if not all_candidates:
+        _emit("    -> keine Kandidaten")
+        return None, None
+
+    # 2) Jahr-Runde: lokal filtern (Titel-Sim + release_year innerhalb txt_year ± offset)
+    if txt_year is not None:
+        candidates_to_score = [
+            c for c in all_candidates
+            if (lambda ry: ry is not None and abs(ry - txt_year) <= offset)(_release_year(c))
+            and _title_similarity(c) >= min_title_similarity
+        ]
+        _emit(f"    -> {len(candidates_to_score)} Kandidaten innerhalb txt_year±{offset}")
+    else:
+        candidates_to_score = [c for c in all_candidates if _title_similarity(c) >= min_title_similarity]
+        _emit(f"    -> {len(candidates_to_score)} Kandidaten (kein txt_year)")
+
+    # 3) Score + akzeptieren
+    scoring_cfg = replace(cfg, write_plot_comparison_data=False, print_score=False)
+    best_candidate, best_score = None, -1.0
+    devnull_file = None
+    try:
+        devnull_file = open(os.devnull, "w")
+        for idx, c in enumerate(candidates_to_score, 1):
+            candidate_title = (c.get("title") or "").strip()
+            candidate_year = _release_year(c) or "?"
+            tmdb_bundle = fetch_tmdb_bundle(c.get("id"), media_type=c.get("media_type", "movie"))
+            tmdb_detail = (tmdb_bundle or {}).get("detail") or {}
+            temp_nfo_root = build_nfo_root_from_tmdb_detail(tmdb_detail)
+            nfo_score, _plot_sim, _, _status, _expl = compare_nfo_with_external(
+                temp_nfo_root, base_path, devnull_file, devnull_file, scoring_cfg,
+            )
+            _emit(
+                f"      [{idx}] '{candidate_title}' ({candidate_year}): "
+                f"nfo_score={nfo_score:.1f} (threshold={threshold:.1f})"
+            )
+            if nfo_score >= threshold:
+                _emit(f"      -> AKZEPTIERT: '{candidate_title}' (id={c.get('id')})")
+                return c, nfo_score
+            if nfo_score > best_score:
+                best_score, best_candidate = nfo_score, c
+
+        # 4) Jahr-loser Fallback auf denselben Daten (nur wenn cfg.yearless_fallback)
+        if cfg.yearless_fallback and txt_year is not None:
+            _emit("    -> Fallback (jahr-los, Title-Contains) auf gespeicherten Kandidaten...")
+            fb_cand, fb_score = _evaluate_title_contains_candidates(
+                all_candidates, titles_to_try, txt_description, outfile, log_file,
+                min_plot_words, base_path, scoring_cfg, threshold,
+            )
+            if fb_cand is not None:
+                return fb_cand, fb_score
+    finally:
+        if devnull_file is not None:
+            devnull_file.close()
+
+    return best_candidate, best_score
+
+
 def find_matching_candidate_by_title_contains_plot_fallback(
     titles_to_try,
     txt_description,
