@@ -2,6 +2,7 @@
 
 import io
 import os
+import stat
 import datetime
 import importlib.resources
 import xml.etree.ElementTree as ET
@@ -102,20 +103,37 @@ def write_xml_tree(tree: ET.ElementTree, path: str, encoding: str = 'utf-8') -> 
 
     On Windows, open(..., 'wb') fails on Hidden files (CREATE_ALWAYS rejects
     the attribute mismatch).  Workaround: serialize to bytes first, then write
-    via 'r+b' + truncate.
+    via 'r+b' + truncate.  If the file is marked read-only, clear that
+    attribute and retry once.
     """
     buf = io.BytesIO()
     ET.indent(tree.getroot())
     tree.write(buf, encoding=encoding, xml_declaration=True)
     xml_bytes = buf.getvalue()
+
+    def _write() -> None:
+        try:
+            with open(path, 'wb') as f:
+                f.write(xml_bytes)
+        except PermissionError:
+            with open(path, 'r+b') as f:
+                f.seek(0)
+                f.truncate(0)
+                f.write(xml_bytes)
+
     try:
-        with open(path, 'wb') as f:
-            f.write(xml_bytes)
+        _write()
     except PermissionError:
-        with open(path, 'r+b') as f:
-            f.seek(0)
-            f.truncate(0)
-            f.write(xml_bytes)
+        _clear_readonly(path)
+        _write()
+
+
+def _clear_readonly(path: str) -> None:
+    """Clear the read-only file attribute (Windows, best effort)."""
+    try:
+        os.chmod(path, stat.S_IWRITE)
+    except Exception:
+        pass
 
 
 def persist_nfo_and_refresh(
