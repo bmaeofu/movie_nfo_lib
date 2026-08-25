@@ -829,6 +829,8 @@ def find_matching_candidate_single_query(
             best = max(best, similarity(t, ct), similarity(t, co))
         return best
 
+    txt_year_int = int(txt_year) if txt_year is not None else None
+
     if txt_year is not None:
         _emit(f"SINGLE-QUERY: no-year Suche (txt_year={txt_year}, ±{offset})")
     else:
@@ -846,7 +848,7 @@ def find_matching_candidate_single_query(
     if txt_year is not None:
         candidates_to_score = [
             c for c in all_candidates
-            if (lambda ry: ry is not None and abs(ry - txt_year) <= offset)(_release_year(c))
+            if (lambda ry: ry is not None and abs(ry - txt_year_int) <= offset)(_release_year(c))
             and _title_similarity(c) >= min_title_similarity
         ]
         _emit(f"    -> {len(candidates_to_score)} Kandidaten innerhalb txt_year±{offset}")
