@@ -17,3 +17,6 @@ class TestRunConfigDefaults:
     def test_multilevel_query_default_is_false(self):
         # Default ist die neue Einzel-Query-Strategie; die alte per-Jahr nur via --multilevel-query.
         assert RunConfig().multilevel_query is False
+
+    def test_exclude_failed_days_default_is_60(self):
+        assert RunConfig().exclude_failed_days == 60
