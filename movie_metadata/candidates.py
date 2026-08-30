@@ -739,6 +739,7 @@ def _evaluate_title_contains_candidates(
     base_path,
     scoring_cfg,
     threshold,
+    recording_duration,
 ):
     """Bewertet vorab geladene Kandidaten per Title-Contains + Plot-Länge (Fallback)."""
     def _matches(candidate, raw_titles):
@@ -777,7 +778,7 @@ def _evaluate_title_contains_candidates(
             nfo_score, _plot_sim, _, _status, _expl = compare_nfo_with_external(
                 temp_nfo_root, base_path, devnull_file, devnull_file, scoring_cfg,
             )
-            if nfo_score >= threshold:
+            if nfo_score >= threshold and _runtime_matches(tmdb_detail.get("runtime"), recording_duration):
                 return c, nfo_score
             if nfo_score > best_score:
                 best_score, best_candidate = nfo_score, c
@@ -785,6 +786,34 @@ def _evaluate_title_contains_candidates(
         if devnull_file is not None:
             devnull_file.close()
     return None, None
+
+
+def _runtime_matches(candidate_runtime: int | None, recording_duration: int | None) -> bool:
+    """True, wenn die Kandidaten-Laufzeit plausibel zur Recording-Länge passt.
+
+    Regel (nur wenn beide Laufzeiten bekannt):
+      - Obergrenze: Kandidat nicht länger als Recording + 5 min.
+      - Untergrenze (Minus-Toleranz):
+          * Recording <= 15 min: 30 % kürzer erlaubt.
+          * 15 < Recording <= 60 min: 20 % kürzer erlaubt.
+          * Recording > 60 min: 10 % kürzer erlaubt.
+
+    Recording-Länge berücksichtigt Werbung → ein Film darf kürzer sein als die
+    Aufnahme, aber nie deutlich länger.
+    """
+    if candidate_runtime is None or recording_duration is None:
+        return True  # unbekannte Laufzeit → kein Runtime-Gate
+    if candidate_runtime > recording_duration + 5:
+        return False
+    if recording_duration <= 15:
+        lower_ratio = 0.7
+    elif recording_duration <= 60:
+        lower_ratio = 0.8
+    else:
+        lower_ratio = 0.9
+    if candidate_runtime < recording_duration * lower_ratio:
+        return False
+    return True
 
 
 def find_matching_candidate_single_query(
@@ -796,6 +825,7 @@ def find_matching_candidate_single_query(
     min_plot_words=10,
     *,
     base_path,
+    txt_duration: int | None = None,
     cfg: RunConfig | None = None,
 ):
     """NEUE Standard-Suche: EIN no-year Query über alle Titel, lokale Jahr-Filterung.
@@ -867,17 +897,23 @@ def find_matching_candidate_single_query(
             candidate_year = _release_year(c) or "?"
             tmdb_bundle = fetch_tmdb_bundle(c.get("id"), media_type=c.get("media_type", "movie"))
             tmdb_detail = (tmdb_bundle or {}).get("detail") or {}
+            tmdb_runtime = tmdb_detail.get("runtime")
             temp_nfo_root = build_nfo_root_from_tmdb_detail(tmdb_detail)
             nfo_score, _plot_sim, _, _status, _expl = compare_nfo_with_external(
                 temp_nfo_root, base_path, devnull_file, devnull_file, scoring_cfg,
             )
             _emit(
                 f"      [{idx}] '{candidate_title}' ({candidate_year}): "
-                f"nfo_score={nfo_score:.1f} (threshold={threshold:.1f})"
+                f"nfo_score={nfo_score:.1f} (threshold={threshold:.1f}, runtime={tmdb_runtime})"
             )
-            if nfo_score >= threshold:
+            if nfo_score >= threshold and _runtime_matches(tmdb_runtime, txt_duration):
                 _emit(f"      -> AKZEPTIERT: '{candidate_title}' (id={c.get('id')})")
                 return c, nfo_score
+            if nfo_score >= threshold and not _runtime_matches(tmdb_runtime, txt_duration):
+                _emit(
+                    f"      -> verworfen (Runtime-Plausibilität): runtime={tmdb_runtime} "
+                    f"vs recording={txt_duration}"
+                )
             if nfo_score > best_score:
                 best_score, best_candidate = nfo_score, c
 
@@ -886,7 +922,7 @@ def find_matching_candidate_single_query(
             _emit("    -> Fallback (jahr-los, Title-Contains) auf gespeicherten Kandidaten...")
             fb_cand, fb_score = _evaluate_title_contains_candidates(
                 all_candidates, titles_to_try, txt_description, outfile, log_file,
-                min_plot_words, base_path, scoring_cfg, threshold,
+                min_plot_words, base_path, scoring_cfg, threshold, txt_duration,
             )
             if fb_cand is not None:
                 return fb_cand, fb_score
