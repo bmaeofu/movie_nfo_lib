@@ -784,7 +784,7 @@ def _evaluate_title_contains_candidates(
     finally:
         if devnull_file is not None:
             devnull_file.close()
-    return best_candidate, best_score
+    return None, None
 
 
 def find_matching_candidate_single_query(
@@ -894,7 +894,8 @@ def find_matching_candidate_single_query(
         if devnull_file is not None:
             devnull_file.close()
 
-    return best_candidate, best_score
+    # Kein Kandidat hat die Annahmeschwelle erreicht → kein Match.
+    return None, None
 
 
 def find_matching_candidate_by_title_contains_plot_fallback(
