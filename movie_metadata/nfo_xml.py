@@ -19,7 +19,21 @@ from movie_metadata.config import RunConfig
 # ---------------------------------------------------------------------------
 
 def _get_default_template_path() -> str:
-    """Resolve nfo_template.nfo via importlib.resources; fall back to sibling file."""
+    """Resolve nfo_template.nfo: Env NFO_TEMPLATE → cwd → gebündelt.
+
+    Reihenfolge:
+      1. `$NFO_TEMPLATE` (falls gesetzt und vorhanden) — z. B. im Container.
+      2. `./nfo_template.nfo` im aktuellen Arbeitsverzeichnis.
+      3. Die im Paket gebündelte `movie_metadata/nfo_template.nfo`.
+    """
+    env_tpl = os.environ.get("NFO_TEMPLATE")
+    if env_tpl and os.path.exists(env_tpl):
+        return env_tpl
+
+    cwd_tpl = os.path.join(os.getcwd(), "nfo_template.nfo")
+    if os.path.exists(cwd_tpl):
+        return cwd_tpl
+
     try:
         with importlib.resources.path('movie_metadata', 'nfo_template.nfo') as p:
             return str(p)
