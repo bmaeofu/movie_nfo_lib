@@ -23,3 +23,10 @@ class TestRunConfigDefaults:
 
     def test_use_runtime_validation_default_is_false(self):
         assert RunConfig().use_runtime_validation is False
+
+    def test_runtime_tolerance_defaults(self):
+        c = RunConfig()
+        assert c.runtime_upper_pct == 10
+        assert c.runtime_lower_pct_short == 30
+        assert c.runtime_lower_pct_mid == 20
+        assert c.runtime_lower_pct_long == 15

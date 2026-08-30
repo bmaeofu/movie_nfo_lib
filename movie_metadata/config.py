@@ -62,6 +62,10 @@ class RunConfig:
     multilevel_query: bool = False  # False = neue Einzel-Query-Strategie; True = alte per-Jahr-Strategie (--multilevel-query)
     exclude_failed_days: int = 60  # --exclude-failed: Tage, die ein fehlgeschlagener Scrape ausgeschlossen bleibt (0 = deaktiviert)
     use_runtime_validation: bool = False  # --use-runtime-to-validate: Runtime-Plausibilitäts-Check beim Match aktivieren
+    runtime_upper_pct: int = 10  # Obergrenze: Kandidat max. X% länger als Recording
+    runtime_lower_pct_short: int = 30  # Minus-Toleranz für Recording <= 15 min
+    runtime_lower_pct_mid: int = 20  # Minus-Toleranz für 15 < Recording <= 60 min
+    runtime_lower_pct_long: int = 15  # Minus-Toleranz für Recording > 60 min
     scan_all: bool = False  # --scan-all: bypass the positive-selection genre filter
     max_year_offset: int = 2  # Max. ±N Jahre bei Suche wenn txt_year nicht passt (reduziert wiederholte TMDb-Suchen)
     llm_candidate_min_score: float = 3.0  # min nfo_score required to invoke LLM plot comparison

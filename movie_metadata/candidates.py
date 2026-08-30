@@ -740,7 +740,7 @@ def _evaluate_title_contains_candidates(
     scoring_cfg,
     threshold,
     recording_duration,
-    use_runtime_validation,
+    cfg,
 ):
     """Bewertet vorab geladene Kandidaten per Title-Contains + Plot-Länge (Fallback)."""
     def _matches(candidate, raw_titles):
@@ -780,8 +780,8 @@ def _evaluate_title_contains_candidates(
                 temp_nfo_root, base_path, devnull_file, devnull_file, scoring_cfg,
             )
             runtime_ok = True
-            if use_runtime_validation:
-                runtime_ok = _runtime_matches(tmdb_detail.get("runtime"), recording_duration)
+            if cfg.use_runtime_validation:
+                runtime_ok = _runtime_matches(tmdb_detail.get("runtime"), recording_duration, cfg)
             if nfo_score >= threshold and runtime_ok:
                 return c, nfo_score
             if nfo_score > best_score:
@@ -792,31 +792,34 @@ def _evaluate_title_contains_candidates(
     return None, None
 
 
-def _runtime_matches(candidate_runtime: int | None, recording_duration: int | None) -> bool:
+def _runtime_matches(candidate_runtime: int | None, recording_duration: int | None, cfg: RunConfig | None = None) -> bool:
     """True, wenn die Kandidaten-Laufzeit plausibel zur Recording-Länge passt.
 
-    Regel (nur wenn beide Laufzeiten bekannt):
-      - Obergrenze: Kandidat nicht länger als 110 % der Recording-Länge.
-      - Untergrenze (Minus-Toleranz):
-          * Recording <= 15 min: 30 % kürzer erlaubt.
-          * 15 < Recording <= 60 min: 20 % kürzer erlaubt.
-          * Recording > 60 min: 15 % kürzer erlaubt.
-
-    Recording-Länge berücksichtigt Werbung → ein Film darf kürzer sein als die
-    Aufnahme, aber nie deutlich länger.
+    Grenzen kommen aus der Konfiguration (Default-Werte):
+      - Obergrenze: Kandidat max. ``runtime_upper_pct`` % länger als Recording.
+      - Untergrenze (Minus-Toleranz ``runtime_lower_pct_*``):
+          * Recording <= 15 min: ``runtime_lower_pct_short`` %.
+          * 15 < Recording <= 60 min: ``runtime_lower_pct_mid`` %.
+          * Recording > 60 min: ``runtime_lower_pct_long`` %.
     """
     if candidate_runtime is None or recording_duration is None:
         return True  # unbekannte Laufzeit → kein Runtime-Gate
-    # Obergrenze: Kandidat nicht länger als 110 % der Recording-Länge.
-    if candidate_runtime > recording_duration * 1.10:
+    cfg = cfg or RunConfig()
+    upper_pct = float(getattr(cfg, "runtime_upper_pct", 10))
+    lower_short = float(getattr(cfg, "runtime_lower_pct_short", 30))
+    lower_mid = float(getattr(cfg, "runtime_lower_pct_mid", 20))
+    lower_long = float(getattr(cfg, "runtime_lower_pct_long", 15))
+
+    if candidate_runtime > recording_duration * (1 + upper_pct / 100.0):
         return False
+
     if recording_duration <= 15:
-        lower_ratio = 0.7
+        lower_pct = lower_short
     elif recording_duration <= 60:
-        lower_ratio = 0.8
+        lower_pct = lower_mid
     else:
-        lower_ratio = 0.85
-    if candidate_runtime < recording_duration * lower_ratio:
+        lower_pct = lower_long
+    if candidate_runtime < recording_duration * (1 - lower_pct / 100.0):
         return False
     return True
 
@@ -913,7 +916,7 @@ def find_matching_candidate_single_query(
             )
             runtime_ok = True
             if cfg.use_runtime_validation:
-                runtime_ok = _runtime_matches(tmdb_runtime, txt_duration)
+                runtime_ok = _runtime_matches(tmdb_runtime, txt_duration, cfg)
             if nfo_score >= threshold and runtime_ok:
                 _emit(f"      -> AKZEPTIERT: '{candidate_title}' (id={c.get('id')})")
                 return c, nfo_score
@@ -930,8 +933,7 @@ def find_matching_candidate_single_query(
             _emit("    -> Fallback (jahr-los, Title-Contains) auf gespeicherten Kandidaten...")
             fb_cand, fb_score = _evaluate_title_contains_candidates(
                 all_candidates, titles_to_try, txt_description, outfile, log_file,
-                min_plot_words, base_path, scoring_cfg, threshold, txt_duration,
-                cfg.use_runtime_validation,
+                min_plot_words, base_path, scoring_cfg, threshold, txt_duration, cfg,
             )
             if fb_cand is not None:
                 return fb_cand, fb_score
