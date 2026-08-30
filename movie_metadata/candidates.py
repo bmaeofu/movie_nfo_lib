@@ -796,7 +796,7 @@ def _runtime_matches(candidate_runtime: int | None, recording_duration: int | No
       - Untergrenze (Minus-Toleranz):
           * Recording <= 15 min: 30 % kürzer erlaubt.
           * 15 < Recording <= 60 min: 20 % kürzer erlaubt.
-          * Recording > 60 min: 10 % kürzer erlaubt.
+          * Recording > 60 min: 15 % kürzer erlaubt.
 
     Recording-Länge berücksichtigt Werbung → ein Film darf kürzer sein als die
     Aufnahme, aber nie deutlich länger.
@@ -810,7 +810,7 @@ def _runtime_matches(candidate_runtime: int | None, recording_duration: int | No
     elif recording_duration <= 60:
         lower_ratio = 0.8
     else:
-        lower_ratio = 0.9
+        lower_ratio = 0.85
     if candidate_runtime < recording_duration * lower_ratio:
         return False
     return True
