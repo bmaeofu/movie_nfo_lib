@@ -14,14 +14,10 @@
   <playcount />
   <lastplayed />
   <id />
-  <uniqueid type="tmdb" default="true"></uniqueid>
-  <uniqueid type="imdb"></uniqueid>
+  <uniqueid type="tmdb" default="true" />
+  <uniqueid type="imdb" />
   <genre />
-  <!-- Example usage for multiple genres: -->
-  <!-- <genre>Action</genre> -->
   <country />
-  <!-- Example usage for multiple countries: -->
-  <!-- <country>Germany</country> -->
   <credits />
   <director />
   <premiered />
@@ -41,6 +37,6 @@
   <dateadded />
   <plot_sim_score />
   <plot_sim_score_date />
-  <nfostatus />
-  <nfo_updated />
+  <nfostatus>Check nfo file (score=0.00 Threshold 12.0; plot is empty or too short)</nfostatus>
+  <nfo_updated>2026-08-06</nfo_updated>
 </movie>
