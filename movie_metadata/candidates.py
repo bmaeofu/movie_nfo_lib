@@ -740,6 +740,7 @@ def _evaluate_title_contains_candidates(
     scoring_cfg,
     threshold,
     recording_duration,
+    use_runtime_validation,
 ):
     """Bewertet vorab geladene Kandidaten per Title-Contains + Plot-Länge (Fallback)."""
     def _matches(candidate, raw_titles):
@@ -778,7 +779,10 @@ def _evaluate_title_contains_candidates(
             nfo_score, _plot_sim, _, _status, _expl = compare_nfo_with_external(
                 temp_nfo_root, base_path, devnull_file, devnull_file, scoring_cfg,
             )
-            if nfo_score >= threshold and _runtime_matches(tmdb_detail.get("runtime"), recording_duration):
+            runtime_ok = True
+            if use_runtime_validation:
+                runtime_ok = _runtime_matches(tmdb_detail.get("runtime"), recording_duration)
+            if nfo_score >= threshold and runtime_ok:
                 return c, nfo_score
             if nfo_score > best_score:
                 best_score, best_candidate = nfo_score, c
@@ -792,7 +796,7 @@ def _runtime_matches(candidate_runtime: int | None, recording_duration: int | No
     """True, wenn die Kandidaten-Laufzeit plausibel zur Recording-Länge passt.
 
     Regel (nur wenn beide Laufzeiten bekannt):
-      - Obergrenze: Kandidat nicht länger als Recording + 5 min.
+      - Obergrenze: Kandidat nicht länger als 110 % der Recording-Länge.
       - Untergrenze (Minus-Toleranz):
           * Recording <= 15 min: 30 % kürzer erlaubt.
           * 15 < Recording <= 60 min: 20 % kürzer erlaubt.
@@ -803,7 +807,8 @@ def _runtime_matches(candidate_runtime: int | None, recording_duration: int | No
     """
     if candidate_runtime is None or recording_duration is None:
         return True  # unbekannte Laufzeit → kein Runtime-Gate
-    if candidate_runtime > recording_duration + 5:
+    # Obergrenze: Kandidat nicht länger als 110 % der Recording-Länge.
+    if candidate_runtime > recording_duration * 1.10:
         return False
     if recording_duration <= 15:
         lower_ratio = 0.7
@@ -906,10 +911,13 @@ def find_matching_candidate_single_query(
                 f"      [{idx}] '{candidate_title}' ({candidate_year}): "
                 f"nfo_score={nfo_score:.1f} (threshold={threshold:.1f}, runtime={tmdb_runtime})"
             )
-            if nfo_score >= threshold and _runtime_matches(tmdb_runtime, txt_duration):
+            runtime_ok = True
+            if cfg.use_runtime_validation:
+                runtime_ok = _runtime_matches(tmdb_runtime, txt_duration)
+            if nfo_score >= threshold and runtime_ok:
                 _emit(f"      -> AKZEPTIERT: '{candidate_title}' (id={c.get('id')})")
                 return c, nfo_score
-            if nfo_score >= threshold and not _runtime_matches(tmdb_runtime, txt_duration):
+            if nfo_score >= threshold and not runtime_ok:
                 _emit(
                     f"      -> verworfen (Runtime-Plausibilität): runtime={tmdb_runtime} "
                     f"vs recording={txt_duration}"
@@ -923,6 +931,7 @@ def find_matching_candidate_single_query(
             fb_cand, fb_score = _evaluate_title_contains_candidates(
                 all_candidates, titles_to_try, txt_description, outfile, log_file,
                 min_plot_words, base_path, scoring_cfg, threshold, txt_duration,
+                cfg.use_runtime_validation,
             )
             if fb_cand is not None:
                 return fb_cand, fb_score

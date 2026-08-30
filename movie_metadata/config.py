@@ -61,6 +61,7 @@ class RunConfig:
     yearless_fallback: bool = False  # Nur aktivieren, wenn der Jahr-lose TMDB-Fallback erlaubt sein soll (--yearless-fallback)
     multilevel_query: bool = False  # False = neue Einzel-Query-Strategie; True = alte per-Jahr-Strategie (--multilevel-query)
     exclude_failed_days: int = 60  # --exclude-failed: Tage, die ein fehlgeschlagener Scrape ausgeschlossen bleibt (0 = deaktiviert)
+    use_runtime_validation: bool = False  # --use-runtime-to-validate: Runtime-Plausibilitäts-Check beim Match aktivieren
     scan_all: bool = False  # --scan-all: bypass the positive-selection genre filter
     max_year_offset: int = 2  # Max. ±N Jahre bei Suche wenn txt_year nicht passt (reduziert wiederholte TMDb-Suchen)
     llm_candidate_min_score: float = 3.0  # min nfo_score required to invoke LLM plot comparison

@@ -20,3 +20,6 @@ class TestRunConfigDefaults:
 
     def test_exclude_failed_days_default_is_60(self):
         assert RunConfig().exclude_failed_days == 60
+
+    def test_use_runtime_validation_default_is_false(self):
+        assert RunConfig().use_runtime_validation is False
