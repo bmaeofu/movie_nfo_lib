@@ -13,6 +13,7 @@ movie_metadata.egg-info/SOURCES.txt
 movie_metadata.egg-info/dependency_links.txt
 movie_metadata.egg-info/requires.txt
 movie_metadata.egg-info/top_level.txt
+tests/test_config.py
 tests/test_land_und_jahr_check.py
 tests/test_metadata.py
 tests/test_nfo_xml.py
