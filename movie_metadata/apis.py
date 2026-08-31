@@ -110,13 +110,6 @@ def fetch_omdb_imdb_data(imdb_id):
 
 
 def fetch_omdb_by_title_year(title, year=None):
-    """Sucht einen Film in OMDb über Titel (+ optional Jahr) und liefert die
-    IMDb-Daten inkl. `imdb_id`.
-
-    Fallback für den Fall, dass TMDb keine `imdb_id` liefert: OMDb kann über
-    `?t=<title>&y=<year>` direkt nachgeschlagen werden (einziger Call, der
-    imdb_id UND Rating liefert). Gibt `None` zurück, wenn kein Treffer existiert.
-    """
     if not title:
         return None
     params = {"apikey": OMDB_API_KEY, "t": title}
@@ -143,6 +136,23 @@ def fetch_omdb_by_title_year(title, year=None):
         "imdb_votes": _parse_omdb_votes(data.get("imdbVotes")),
         "plot": (data.get("Plot") or "").strip(),
     }
+
+
+def fetch_omdb_imdb_data_with_fallback(imdb_id=None, title=None, year=None):
+    """Liefert OMDb-Daten (imdb_id, imdb_rating, imdb_votes, plot).
+
+    Nutzt die übergebene ``imdb_id``. Ist keine vorhanden (TMDb liefert keine),
+    wird eine OMDb-Titel+Jahr-Suche versucht (Fallback, liefert imdb_id UND
+    Rating in einem Call). Gibt ``None`` zurück, wenn kein Treffer existiert.
+    """
+    if imdb_id:
+        result = fetch_omdb_imdb_data(imdb_id)
+        if result:
+            return result
+        return None
+    if title:
+        return fetch_omdb_by_title_year(title, year)
+    return None
 
 
 def _parse_omdb_float(value):
