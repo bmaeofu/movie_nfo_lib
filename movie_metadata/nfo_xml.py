@@ -663,6 +663,7 @@ def load_and_populate_nfo_from_template(
     for actor_elem in list(root.findall('actor')):
         root.remove(actor_elem)
 
+
     resume_elem = root.find('resume')
     if resume_elem is not None:
         actor_insert_pos = list(root).index(resume_elem)
@@ -690,6 +691,46 @@ def load_and_populate_nfo_from_template(
         actor_insert_pos += 1
 
     return root
+def update_missing_artwork_in_nfo(nfo_path: str, tmdb_detail: dict[str, Any]) -> bool:
+    """Ergänzt fehlendes Poster/Fanart in einer bestehenden NFO.
+
+    Vorhandene Artwork-Knoten werden nicht überschrieben. Gibt True zurück,
+    wenn die Datei geändert und gespeichert wurde.
+    """
+    try:
+        tree = ET.parse(nfo_path)
+        root = tree.getroot()
+    except (OSError, ET.ParseError):
+        return False
+
+    changed = False
+    poster_path = (tmdb_detail.get('poster_path') or '').strip()
+    thumb = root.find('thumb')
+    if poster_path and (thumb is None or not (thumb.text or '').strip()):
+        if thumb is None:
+            thumb = ET.Element('thumb')
+            root.insert(find_insert_index_by_template(root, 'thumb') or 0, thumb)
+        thumb.set('aspect', 'poster')
+        thumb.set('preview', f'https://image.tmdb.org/t/p/w500{poster_path}')
+        thumb.text = f'https://image.tmdb.org/t/p/original{poster_path}'
+        changed = True
+
+    backdrop_path = (tmdb_detail.get('backdrop_path') or '').strip()
+    fanart = root.find('fanart')
+    fanart_thumb = fanart.find('thumb') if fanart is not None else None
+    if backdrop_path and (fanart_thumb is None or not (fanart_thumb.text or '').strip()):
+        if fanart is None:
+            fanart = ET.Element('fanart')
+            root.insert(find_insert_index_by_template(root, 'fanart') or len(root), fanart)
+        if fanart_thumb is None:
+            fanart_thumb = ET.SubElement(fanart, 'thumb')
+        fanart_thumb.set('preview', f'https://image.tmdb.org/t/p/w780{backdrop_path}')
+        fanart_thumb.text = f'https://image.tmdb.org/t/p/original{backdrop_path}'
+        changed = True
+
+    if changed:
+        write_xml_tree(tree, nfo_path)
+    return changed
 
 
 # ---------------------------------------------------------------------------

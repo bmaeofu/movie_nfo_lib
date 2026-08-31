@@ -71,3 +71,4 @@ class RunConfig:
     llm_candidate_min_score: float = 3.0  # min nfo_score required to invoke LLM plot comparison
     # Start token budget for deep LLM calls (used when initial_max_tokens is None)
     max_tokens_deep: int = max_tokens_deep_expl
+    update_missing_artwork: bool = False  # bestehende NFOs um fehlendes TMDb-Artwork ergänzen
