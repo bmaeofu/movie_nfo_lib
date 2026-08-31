@@ -28,10 +28,26 @@ def search_tmdb_candidates_for_titles(titles_to_try, year=None, outfile=None, lo
             seen_ids.add(item_id)
             new_unique_count += 1
 
-        msg = (
-            f"    Search title '{search_title}' -> "
-            f"{raw_count} raw result(s), {new_unique_count} new unique candidate(s)"
-        )
+        # Eindeutige Meldung: deutlich machen, ob der Treffer neu ist oder
+        # bereits über einen früheren Suchtitel erfasst wurde.
+        if raw_count == 0:
+            msg = f"    Search title '{search_title}' -> 0 TMDb-Treffer (keine Ergebnisse)"
+        elif new_unique_count == 0:
+            msg = (
+                f"    Search title '{search_title}' -> {raw_count} TMDb-Treffer, "
+                f"bereits als Kandidat erfasst (kein neuer)"
+            )
+        elif new_unique_count == raw_count:
+            msg = (
+                f"    Search title '{search_title}' -> {raw_count} TMDb-Treffer, "
+                f"{new_unique_count} neuer Kandidat"
+            )
+        else:
+            dup_count = raw_count - new_unique_count
+            msg = (
+                f"    Search title '{search_title}' -> {raw_count} TMDb-Treffer, "
+                f"{new_unique_count} neue Kandidaten ({dup_count} bereits erfasst)"
+            )
         print(msg)
         if outfile:
             outfile.write(msg + '\n')
