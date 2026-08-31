@@ -19,6 +19,10 @@ def search_tmdb_candidates_for_titles(titles_to_try, year=None, outfile=None, lo
     for search_title in titles_to_try or []:
         results = search_tmdb_by_title(search_title, str(year) if year else None)
         raw_count = len(results)
+        raw_titles = [
+            (item.get("title") or item.get("original_title") or "?")
+            for item in results
+        ]
         new_unique_count = 0
         for item in results:
             item_id = item.get("id")
@@ -28,24 +32,25 @@ def search_tmdb_candidates_for_titles(titles_to_try, year=None, outfile=None, lo
             seen_ids.add(item_id)
             new_unique_count += 1
 
-        # Eindeutige Meldung: deutlich machen, ob der Treffer neu ist oder
-        # bereits über einen früheren Suchtitel erfasst wurde.
+        found = ", ".join(f"'{t}'" for t in raw_titles)
+        # Eindeutige Meldung: Treffer namentlich nennen und deutlich machen, ob
+        # der Treffer neu ist oder bereits über einen früheren Suchtitel erfasst wurde.
         if raw_count == 0:
             msg = f"    Search title '{search_title}' -> 0 TMDb-Treffer (keine Ergebnisse)"
         elif new_unique_count == 0:
             msg = (
-                f"    Search title '{search_title}' -> {raw_count} TMDb-Treffer, "
+                f"    Search title '{search_title}' -> {raw_count} TMDb-Treffer {found}, "
                 f"bereits als Kandidat erfasst (kein neuer)"
             )
         elif new_unique_count == raw_count:
             msg = (
-                f"    Search title '{search_title}' -> {raw_count} TMDb-Treffer, "
+                f"    Search title '{search_title}' -> {raw_count} TMDb-Treffer {found}, "
                 f"{new_unique_count} neuer Kandidat"
             )
         else:
             dup_count = raw_count - new_unique_count
             msg = (
-                f"    Search title '{search_title}' -> {raw_count} TMDb-Treffer, "
+                f"    Search title '{search_title}' -> {raw_count} TMDb-Treffer {found}, "
                 f"{new_unique_count} neue Kandidaten ({dup_count} bereits erfasst)"
             )
         print(msg)

@@ -17,8 +17,8 @@ def test_search_message_reports_already_known_duplicate(monkeypatch, capsys):
     captured = capsys.readouterr().out
 
     assert len(result) == 1
-    assert "1 TMDb-Treffer, 1 neuer Kandidat" in captured
-    assert "bereits als Kandidat erfasst (kein neuer)" in captured
+    assert "1 TMDb-Treffer 'Film', 1 neuer Kandidat" in captured
+    assert "1 TMDb-Treffer 'Film', bereits als Kandidat erfasst (kein neuer)" in captured
 
 
 def test_search_message_reports_zero_results(monkeypatch, capsys):
