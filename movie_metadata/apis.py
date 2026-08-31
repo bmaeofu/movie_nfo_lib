@@ -85,6 +85,7 @@ def fetch_omdb_imdb_data(imdb_id):
         return None
 
     result = {
+        "imdb_id": (data.get("imdbID") or "").strip() or None,
         "imdb_rating": None,
         "imdb_votes": None,
         "plot": (data.get("Plot") or "").strip(),
@@ -106,6 +107,60 @@ def fetch_omdb_imdb_data(imdb_id):
             pass
 
     return result
+
+
+def fetch_omdb_by_title_year(title, year=None):
+    """Sucht einen Film in OMDb über Titel (+ optional Jahr) und liefert die
+    IMDb-Daten inkl. `imdb_id`.
+
+    Fallback für den Fall, dass TMDb keine `imdb_id` liefert: OMDb kann über
+    `?t=<title>&y=<year>` direkt nachgeschlagen werden (einziger Call, der
+    imdb_id UND Rating liefert). Gibt `None` zurück, wenn kein Treffer existiert.
+    """
+    if not title:
+        return None
+    params = {"apikey": OMDB_API_KEY, "t": title}
+    if year:
+        params["y"] = year
+    try:
+        response = requests.get(
+            "https://www.omdbapi.com/",
+            params=params,
+            timeout=10,
+        )
+        data = response.json()
+    except Exception:
+        return None
+
+    if data.get("Response") != "True":
+        if data.get("Error") == "Request limit reached!":
+            raise APILimitReachedException("OMDb API limit reached. Script wird beendet.")
+        return None
+
+    return {
+        "imdb_id": (data.get("imdbID") or "").strip() or None,
+        "imdb_rating": _parse_omdb_float(data.get("imdbRating")),
+        "imdb_votes": _parse_omdb_votes(data.get("imdbVotes")),
+        "plot": (data.get("Plot") or "").strip(),
+    }
+
+
+def _parse_omdb_float(value):
+    if value and value != "N/A":
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _parse_omdb_votes(value):
+    if value and value != "N/A":
+        try:
+            return int(str(value).replace(",", ""))
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 
