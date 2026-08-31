@@ -554,6 +554,33 @@ def load_and_populate_nfo_from_template(
     runtime = tmdb_detail.get('runtime')
     if runtime:
         set_tag_text(root, 'runtime', str(runtime), prefer_at_end=False)
+    # Artwork: populate only the new XML tree from TMDb paths.
+    poster_path = (tmdb_detail.get('poster_path') or '').strip()
+    thumb_elem = root.find('thumb')
+    if poster_path:
+        if thumb_elem is None:
+            thumb_elem = ET.Element('thumb')
+            root.insert(find_insert_index_by_template(root, 'thumb') or 0, thumb_elem)
+        thumb_elem.set('aspect', 'poster')
+        thumb_elem.set('preview', f'https://image.tmdb.org/t/p/w500{poster_path}')
+        thumb_elem.text = f'https://image.tmdb.org/t/p/original{poster_path}'
+    elif thumb_elem is not None:
+        thumb_elem.attrib.clear()
+        thumb_elem.text = None
+
+    backdrop_path = (tmdb_detail.get('backdrop_path') or '').strip()
+    fanart_elem = root.find('fanart')
+    if backdrop_path:
+        if fanart_elem is None:
+            fanart_elem = ET.Element('fanart')
+            root.insert(find_insert_index_by_template(root, 'fanart') or len(root), fanart_elem)
+        fanart_thumb = fanart_elem.find('thumb')
+        if fanart_thumb is None:
+            fanart_thumb = ET.SubElement(fanart_elem, 'thumb')
+        fanart_thumb.set('preview', f'https://image.tmdb.org/t/p/w780{backdrop_path}')
+        fanart_thumb.text = f'https://image.tmdb.org/t/p/original{backdrop_path}'
+    elif fanart_elem is not None:
+        fanart_elem.clear()
 
     set_tag_text(root, 'plot', tmdb_detail.get('overview') or '', prefer_at_end=False)
 

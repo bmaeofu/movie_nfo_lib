@@ -10,7 +10,9 @@
   <tagline />
   <runtime />
   <thumb />
-  <mpaa />
+  <fanart>
+    <thumb />
+  </fanart>
   <playcount />
   <lastplayed />
   <id />

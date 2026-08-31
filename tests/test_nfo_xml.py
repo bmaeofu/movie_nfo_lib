@@ -44,3 +44,44 @@ def test_non_tied_highest_votes_still_wins() -> None:
     _, name, _, _ = set_default_to_highest_votes(ratings)
 
     assert name == "themoviedb"
+
+from movie_metadata.nfo_xml import load_and_populate_nfo_from_template
+
+
+def test_template_population_writes_tmdb_poster_and_fanart(tmp_path) -> None:
+    template = tmp_path / 'template.nfo'
+    template.write_text(
+        '<movie><title /><thumb /><fanart><thumb /></fanart></movie>',
+        encoding='utf-8',
+    )
+    root = load_and_populate_nfo_from_template(
+        {
+            'title': 'Example',
+            'poster_path': '/poster.jpg',
+            'backdrop_path': '/backdrop.jpg',
+        },
+        template_path=template,
+    )
+    assert root is not None
+    poster = root.find('thumb')
+    fanart = root.find('fanart/thumb')
+    assert poster is not None
+    assert poster.get('aspect') == 'poster'
+    assert poster.get('preview') == 'https://image.tmdb.org/t/p/w500/poster.jpg'
+    assert poster.text == 'https://image.tmdb.org/t/p/original/poster.jpg'
+    assert fanart is not None
+    assert fanart.get('preview') == 'https://image.tmdb.org/t/p/w780/backdrop.jpg'
+    assert fanart.text == 'https://image.tmdb.org/t/p/original/backdrop.jpg'
+
+
+def test_template_population_does_not_emit_missing_artwork_urls(tmp_path) -> None:
+    template = tmp_path / 'template.nfo'
+    template.write_text(
+        '<movie><thumb old="value">old</thumb><fanart><thumb>old</thumb></fanart></movie>',
+        encoding='utf-8',
+    )
+    root = load_and_populate_nfo_from_template({}, template_path=template)
+    assert root is not None
+    assert root.find('thumb').attrib == {}
+    assert not root.findtext('thumb')
+    assert not root.findtext('fanart/thumb')
