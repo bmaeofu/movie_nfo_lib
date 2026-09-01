@@ -952,7 +952,15 @@ def find_matching_candidate_single_query(
                     f"      FILTER: '{candidate_title}' (id={c.get('id')}) verworfen: "
                     f"Titelähnlichkeit {title_sim:.2f} < {min_title_similarity:.2f}"
                 )
-        _emit(f"    -> {len(candidates_to_score)} Kandidaten (kein txt_year)")
+        if not candidates_to_score and all_candidates:
+            candidates_to_score = all_candidates
+            title_similarity_fallback = True
+            _emit(
+                f"    -> Fallback: {len(candidates_to_score)} Kandidaten ohne "
+                "Jahr- und Title-Sim-Filter"
+            )
+        else:
+            _emit(f"    -> {len(candidates_to_score)} Kandidaten (kein txt_year)")
 
     # 3) Score + akzeptieren
     scoring_cfg = replace(cfg, write_plot_comparison_data=False, print_score=False)
