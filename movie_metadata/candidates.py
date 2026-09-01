@@ -903,14 +903,16 @@ def find_matching_candidate_single_query(
         _emit("    -> keine Kandidaten")
         return None, None
 
-    # 2) Jahr-Runde: lokal filtern; Ausschlussgrund je Kandidat protokollieren.
+    # 2) Jahr-Runde: zuerst mit Titel-Similarity, bei null Treffern als
+    # kontrollierter Fallback nur nach Jahr filtern.
+    title_similarity_fallback = False
     if txt_year is not None:
+        year_candidates = []
         candidates_to_score = []
         for c in all_candidates:
             candidate_title = (c.get("title") or c.get("original_title") or "?").strip()
             candidate_id = c.get("id")
             release_year = _release_year(c)
-            title_sim = _title_similarity(c)
             if release_year is None:
                 _emit(f"      FILTER: '{candidate_title}' (id={candidate_id}) verworfen: kein release_year")
                 continue
@@ -920,14 +922,24 @@ def find_matching_candidate_single_query(
                     f"Jahr {release_year} außerhalb {txt_year_int}±{offset}"
                 )
                 continue
-            if title_sim < min_title_similarity:
+            year_candidates.append(c)
+            title_sim = _title_similarity(c)
+            if title_sim >= min_title_similarity:
+                candidates_to_score.append(c)
+            else:
                 _emit(
                     f"      FILTER: '{candidate_title}' (id={candidate_id}) verworfen: "
                     f"Titelähnlichkeit {title_sim:.2f} < {min_title_similarity:.2f}"
                 )
-                continue
-            candidates_to_score.append(c)
-        _emit(f"    -> {len(candidates_to_score)} Kandidaten innerhalb txt_year±{offset}")
+        if not candidates_to_score and year_candidates:
+            candidates_to_score = year_candidates
+            title_similarity_fallback = True
+            _emit(
+                f"    -> Fallback: {len(candidates_to_score)} Kandidaten innerhalb "
+                f"txt_year±{offset} ohne Title-Sim-Filter"
+            )
+        else:
+            _emit(f"    -> {len(candidates_to_score)} Kandidaten innerhalb txt_year±{offset}")
     else:
         candidates_to_score = []
         for c in all_candidates:
@@ -958,9 +970,10 @@ def find_matching_candidate_single_query(
             nfo_score, _plot_sim, _, _status, _expl = compare_nfo_with_external(
                 temp_nfo_root, base_path, devnull_file, devnull_file, scoring_cfg,
             )
+            mode = " [Fallback ohne Title-Sim]" if title_similarity_fallback else ""
             _emit(
                 f"      [{idx}] '{candidate_title}' ({candidate_year}): "
-                f"nfo_score={nfo_score:.1f} (threshold={threshold:.1f}, runtime={tmdb_runtime})"
+                f"nfo_score={nfo_score:.1f} (threshold={threshold:.1f}, runtime={tmdb_runtime}){mode}"
             )
             runtime_ok = True
             if cfg.use_runtime_validation:
