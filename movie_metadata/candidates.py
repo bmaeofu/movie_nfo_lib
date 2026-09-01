@@ -903,16 +903,43 @@ def find_matching_candidate_single_query(
         _emit("    -> keine Kandidaten")
         return None, None
 
-    # 2) Jahr-Runde: lokal filtern (Titel-Sim + release_year innerhalb txt_year ± offset)
+    # 2) Jahr-Runde: lokal filtern; Ausschlussgrund je Kandidat protokollieren.
     if txt_year is not None:
-        candidates_to_score = [
-            c for c in all_candidates
-            if (lambda ry: ry is not None and abs(ry - txt_year_int) <= offset)(_release_year(c))
-            and _title_similarity(c) >= min_title_similarity
-        ]
+        candidates_to_score = []
+        for c in all_candidates:
+            candidate_title = (c.get("title") or c.get("original_title") or "?").strip()
+            candidate_id = c.get("id")
+            release_year = _release_year(c)
+            title_sim = _title_similarity(c)
+            if release_year is None:
+                _emit(f"      FILTER: '{candidate_title}' (id={candidate_id}) verworfen: kein release_year")
+                continue
+            if abs(release_year - txt_year_int) > offset:
+                _emit(
+                    f"      FILTER: '{candidate_title}' (id={candidate_id}) verworfen: "
+                    f"Jahr {release_year} außerhalb {txt_year_int}±{offset}"
+                )
+                continue
+            if title_sim < min_title_similarity:
+                _emit(
+                    f"      FILTER: '{candidate_title}' (id={candidate_id}) verworfen: "
+                    f"Titelähnlichkeit {title_sim:.2f} < {min_title_similarity:.2f}"
+                )
+                continue
+            candidates_to_score.append(c)
         _emit(f"    -> {len(candidates_to_score)} Kandidaten innerhalb txt_year±{offset}")
     else:
-        candidates_to_score = [c for c in all_candidates if _title_similarity(c) >= min_title_similarity]
+        candidates_to_score = []
+        for c in all_candidates:
+            title_sim = _title_similarity(c)
+            candidate_title = (c.get("title") or c.get("original_title") or "?").strip()
+            if title_sim >= min_title_similarity:
+                candidates_to_score.append(c)
+            else:
+                _emit(
+                    f"      FILTER: '{candidate_title}' (id={c.get('id')}) verworfen: "
+                    f"Titelähnlichkeit {title_sim:.2f} < {min_title_similarity:.2f}"
+                )
         _emit(f"    -> {len(candidates_to_score)} Kandidaten (kein txt_year)")
 
     # 3) Score + akzeptieren
