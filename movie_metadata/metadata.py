@@ -539,7 +539,12 @@ def extract_txt_meta_year_and_countries(
                 first = parts[0]
                 m_first_year = YEAR_FOUR_RE.search(first)
                 choose_first = False
-                if m_first_year:
+                # `Land, 1950: Handlung ...` ist ein Plot-Anfang, keine
+                # Produktions-Metazeile.
+                year_is_narrative_prefix = bool(
+                    m_first_year and re.match(r".*\b(?:19|20)\d{2}\s*:", first)
+                )
+                if m_first_year and not year_is_narrative_prefix:
                     tail_len_first = len(first) - m_first_year.end()
                     if len(first) < 100 or tail_len_first < 20:
                         choose_first = True
@@ -549,7 +554,7 @@ def extract_txt_meta_year_and_countries(
                     candidates = []
                     for seg in parts:
                         m_year = YEAR_FOUR_RE.search(seg)
-                        if not m_year:
+                        if not m_year or re.search(r"\b(?:19|20)\d{2}\s*:", seg):
                             continue
                         if not re.search(r"[A-Za-zÄÖÜäöüß]", seg):
                             continue

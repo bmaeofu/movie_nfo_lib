@@ -37,6 +37,16 @@ class TestExtractTxtMetaYearAndCountries:
         assert year is None
 
 
+
+    def test_description_narrative_country_year_is_not_metadata(self):
+        lines = [
+            "Info=",
+            "Description=Korea, 1950: Der junge Draufgängertyp Jin-tae ist nach dem Tod des Vaters ...|[16:9] [HD]",
+        ]
+        year, countries, keys, info_line, desc_line = extract_txt_meta_year_and_countries(lines)
+        assert year is None
+        assert countries == []
+        assert keys == set()
 class TestSplitCountryList:
     def test_single(self):
         result = split_country_list("USA")
