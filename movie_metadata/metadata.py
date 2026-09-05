@@ -94,7 +94,7 @@ def is_probably_episode_filename(name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 COUNTRY_HINT_PATTERN = (
-    r'usa|us|u\.?s\.?|uk|u\.?k\.?|gb|gbr|can|cdn|uae|ksa|prc|rok|d-a-ch|dach|ddr|brd|de|at|ch|fr|f|it|es|d|a|cz|cssr|'
+    r'usa|us|u\.?s\.?|uk|u\.?k\.?|gb|gbr|can|cdn|uae|ksa|prc|rok|ple|d-a-ch|dach|ddr|brd|bra|de|at|ch|fr|f|it|es|d|a|cz|cssr|'
     r'deutschland|österreich|oesterreich|schweiz|frankreich|italien|spanien|'
     r'großbritannien|grossbritannien|belgien|niederlande|luxemburg|'
     r'vereinigtes\s+königreich|vereinigtes\s+königreich(?:\s+von\s+amerika)?|'
@@ -249,7 +249,7 @@ country_map: dict[str, list[str]] = {
     "north macedonia": ["mazedonien", "nordmazedonien", "north macedonia", "macedonia"],
     "east germany": ["ddr", "deutsche demokratische republik", "ostdeutschland"],
     # South America
-    "brazil": ["brasilien"],
+    "brazil": ["brasilien", "bra", "brazil"],
     "argentina": ["argentinien"],
     "colombien": ["kolumbien"],
     "peru": ["peru"],
@@ -322,6 +322,9 @@ country_map.update({
 
 country_map.update({
     "mauritania": ["mauretanien"],
+})
+country_map.update({
+    "palestine": ["palästina", "palestina", "ple"],
 })
 
 country_map.update({
@@ -521,7 +524,21 @@ def extract_txt_meta_year_and_countries(
     unmatched_container: list[str] | None = None,
 ) -> tuple[str | None, list[str], set[str], str, str]:
     """Extract year, country list, country keys, info line, and description meta
-    line from EPG .txt content.
+    line from Recording-Service .txt content.
+
+    EXTRAKTIONS-VERTRAG (bei Änderungen zwingend beachten):
+    Land & Jahr stehen im .txt/.log des Recording-Service NUR an diesen Stellen:
+      1. Info-Zeile:              Info=(The Insider) - Spielfilm USA 1999
+      2. Description-Anfang vor   Description=Historienfilm, Tschechien 2017|Martin
+         dem ersten '|'           Luther …   (Metadaten-Segment vor der Handlung)
+      3. Trailing-'|'-Segment     …|Großbritannien, 1998   (nach der eigentlichen
+         nach der Beschreibung    Beschreibung) — nur nutzen, wenn die Info-Zeile
+                                  nichts zu Land/Jahr enthält.
+
+    KEINE Quelle für Land/Jahr: historische Jahresangaben im Fließtext der
+    eigentlichen Beschreibung, die NICHT durch '|' von der Handlung abgetrennt
+    sind. Beispiel: 'Description=England 1554. Unter der Herrschaft …'
+    → 'England 1554.' gehört zur Handlung; 1554 ist kein Erscheinungsjahr.
 
     Returns:
         (txt_year, txt_country_list, txt_country_keys, info_line, description_meta_line)

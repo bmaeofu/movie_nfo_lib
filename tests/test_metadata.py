@@ -2,6 +2,7 @@
 import pytest
 from movie_metadata.metadata import (
     extract_txt_meta_year_and_countries,
+    extract_log_meta_year_and_countries,
     split_country_list,
     canonical_country_keys,
     normalize_country_shorthand_text,
@@ -47,6 +48,18 @@ class TestExtractTxtMetaYearAndCountries:
         assert year is None
         assert countries == []
         assert keys == set()
+
+    def test_log_ple_year_and_country(self):
+        result = extract_log_meta_year_and_countries(
+            ["arte HD 16.05.2011", "01:20..02:50", "Fernsehfilm PLE 2005 (Attente)"],
+            split_country_list_func=split_country_list_simple,
+        )
+        assert result is not None
+        year, countries, keys, _genre, original, _line = result
+        assert year == "2005"
+        assert "ple" in countries
+        assert "palestine" in keys
+        assert original == "Attente"
 class TestSplitCountryList:
     def test_single(self):
         result = split_country_list("USA")
