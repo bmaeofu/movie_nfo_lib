@@ -72,3 +72,4 @@ class RunConfig:
     # Start token budget for deep LLM calls (used when initial_max_tokens is None)
     max_tokens_deep: int = max_tokens_deep_expl
     update_missing_artwork: bool = False  # bestehende NFOs um fehlendes TMDb-Artwork ergänzen
+    delete_scrapefail_marker: bool = False  # --delete-scrapefail-marker: Marker vor dem Scan löschen

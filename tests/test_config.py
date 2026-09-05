@@ -30,3 +30,6 @@ class TestRunConfigDefaults:
         assert c.runtime_lower_pct_short == 30
         assert c.runtime_lower_pct_mid == 20
         assert c.runtime_lower_pct_long == 15
+
+    def test_delete_scrapefail_marker_default_is_false(self):
+        assert RunConfig().delete_scrapefail_marker is False
