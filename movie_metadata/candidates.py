@@ -961,6 +961,29 @@ def find_matching_candidate_single_query(
             )
         else:
             _emit(f"    -> {len(candidates_to_score)} Kandidaten (kein txt_year)")
+    # Wenn die no-year-Suche keinen Kandidaten im Jahresfenster liefert,
+    # gezielt mit dem Aufnahmejahr suchen. TMDb rankt seltene Filme sonst
+    # unter Umständen außerhalb der ersten Ergebnis-Seite (z. B. Jaffa 2009).
+    if txt_year is not None and (not candidates_to_score or title_similarity_fallback):
+        targeted_candidates = search_tmdb_candidates_for_titles(
+            titles_to_try, txt_year, outfile=outfile, log_file=log_file,
+        )
+        existing_ids = {c.get("id") for c in all_candidates}
+        for candidate in targeted_candidates:
+            if candidate.get("id") not in existing_ids:
+                all_candidates.append(candidate)
+                existing_ids.add(candidate.get("id"))
+        if targeted_candidates:
+            candidates_to_score = [
+                c for c in all_candidates
+                if _release_year(c) is not None
+                and abs(_release_year(c) - txt_year_int) <= offset
+            ]
+            title_similarity_fallback = True
+            _emit(
+                f"    -> Fallback: gezielte TMDb-Jahressuche für {txt_year}, "
+                f"{len(candidates_to_score)} Kandidaten im Jahresfenster"
+            )
 
     # 3) Score + akzeptieren
     scoring_cfg = replace(cfg, write_plot_comparison_data=False, print_score=False)
