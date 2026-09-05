@@ -782,6 +782,9 @@ def _evaluate_title_contains_candidates(
         return False, None
 
     best_candidate, best_score = None, -1.0
+    matched_count = 0
+    evaluated_count = 0
+    plot_skipped_count = 0
     devnull_file = None
     try:
         devnull_file = open(os.devnull, "w")
@@ -791,11 +794,14 @@ def _evaluate_title_contains_candidates(
             matches, _matched = _matches(c, titles_to_try)
             if not matches:
                 continue
+            matched_count += 1
             tmdb_bundle = fetch_tmdb_bundle(c.get("id"), media_type=c.get("media_type", "movie"))
             tmdb_detail = (tmdb_bundle or {}).get("detail") or {}
             candidate_plot = ((tmdb_bundle or {}).get("plot") or tmdb_detail.get("overview") or "").strip()
             if not has_min_words(candidate_plot, min_plot_words):
+                plot_skipped_count += 1
                 continue
+            evaluated_count += 1
             temp_nfo_root = build_nfo_root_from_tmdb_detail(tmdb_detail)
             nfo_score, _plot_sim, _, _status, _expl = compare_nfo_with_external(
                 temp_nfo_root, base_path, devnull_file, devnull_file, scoring_cfg,
@@ -804,12 +810,35 @@ def _evaluate_title_contains_candidates(
             if cfg.use_runtime_validation:
                 runtime_ok = _runtime_matches(tmdb_detail.get("runtime"), recording_duration, cfg)
             if nfo_score >= threshold and runtime_ok:
+                print(f"    TITLE-CONTAINS FALLBACK: akzeptiert '{candidate_title}' ({candidate_year}), "
+                      f"evaluated={evaluated_count}, score={nfo_score:.1f}")
+                if outfile:
+                    outfile.write(f"    TITLE-CONTAINS FALLBACK: akzeptiert '{candidate_title}' ({candidate_year}), evaluated={evaluated_count}, score={nfo_score:.1f}\n")
+                if log_file:
+                    log_file.write(f"    TITLE-CONTAINS FALLBACK: akzeptiert '{candidate_title}' ({candidate_year}), evaluated={evaluated_count}, score={nfo_score:.1f}\n")
                 return c, nfo_score
             if nfo_score > best_score:
                 best_score, best_candidate = nfo_score, c
     finally:
         if devnull_file is not None:
             devnull_file.close()
+    print(
+        f"    TITLE-CONTAINS FALLBACK: kein Treffer, matched={matched_count}, "
+        f"evaluated={evaluated_count}, plot_skipped={plot_skipped_count}, "
+        f"best_score={best_score:.1f}"
+    )
+    if outfile:
+        outfile.write(
+            f"    TITLE-CONTAINS FALLBACK: kein Treffer, matched={matched_count}, "
+            f"evaluated={evaluated_count}, plot_skipped={plot_skipped_count}, "
+            f"best_score={best_score:.1f}\n"
+        )
+    if log_file:
+        log_file.write(
+            f"    TITLE-CONTAINS FALLBACK: kein Treffer, matched={matched_count}, "
+            f"evaluated={evaluated_count}, plot_skipped={plot_skipped_count}, "
+            f"best_score={best_score:.1f}\n"
+        )
     return None, None
 
 
