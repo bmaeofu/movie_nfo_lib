@@ -130,12 +130,15 @@ def fetch_omdb_by_title_year(title, year=None):
             raise APILimitReachedException("OMDb API limit reached. Script wird beendet.")
         return None
 
-    return {
+    result = {
         "imdb_id": (data.get("imdbID") or "").strip() or None,
         "imdb_rating": _parse_omdb_float(data.get("imdbRating")),
         "imdb_votes": _parse_omdb_votes(data.get("imdbVotes")),
         "plot": (data.get("Plot") or "").strip(),
+        "title": (data.get("Title") or "").strip(),
+        "year": (data.get("Year") or "").strip(),
     }
+    return result
 
 
 def fetch_tmdb_by_imdb_id(imdb_id: str, title: str | None = None, year: str | None = None):
@@ -169,20 +172,28 @@ def fetch_tmdb_by_imdb_id(imdb_id: str, title: str | None = None, year: str | No
     return fetch_tmdb_bundle(candidate.get("id"), media_type=media_type)
 
 def fetch_omdb_imdb_data_with_fallback(imdb_id=None, title=None, year=None):
-    """Liefert OMDb-Daten (imdb_id, imdb_rating, imdb_votes, plot).
-
-    Nutzt die übergebene ``imdb_id``. Ist keine vorhanden (TMDb liefert keine),
-    wird eine OMDb-Titel+Jahr-Suche versucht (Fallback, liefert imdb_id UND
-    Rating in einem Call). Gibt ``None`` zurück, wenn kein Treffer existiert.
-    """
+    """Fetch OMDb data, retrying without year when title/year finds nothing."""
     if imdb_id:
-        result = fetch_omdb_imdb_data(imdb_id)
-        if result:
-            return result
+        return fetch_omdb_imdb_data(imdb_id)
+    if not title:
         return None
-    if title:
-        return fetch_omdb_by_title_year(title, year)
-    return None
+
+    result = fetch_omdb_by_title_year(title, year)
+    if result or not year:
+        return result
+
+    title_only = fetch_omdb_by_title_year(title)
+    if not title_only or not title_only.get("imdb_id"):
+        return None
+    returned_title = title_only.get("title") or ""
+    if similarity(title, returned_title) < 0.55:
+        return None
+    returned_year_match = re.search(r"(?:19|20)\d{2}", title_only.get("year") or "")
+    requested_year = int(year) if str(year).isdigit() else None
+    if requested_year is not None and returned_year_match:
+        if abs(requested_year - int(returned_year_match.group(0))) > 1:
+            return None
+    return title_only
 
 
 def _parse_omdb_float(value):
