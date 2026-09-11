@@ -11,7 +11,7 @@ import re
 import json
 import requests
 from movie_metadata.config import APILimitReachedException, OMDB_API_KEY, TMDB_API_KEY
-from movie_metadata.text_utils import has_min_words
+from movie_metadata.text_utils import has_min_words, similarity
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +137,36 @@ def fetch_omdb_by_title_year(title, year=None):
         "plot": (data.get("Plot") or "").strip(),
     }
 
+
+def fetch_tmdb_by_imdb_id(imdb_id: str, title: str | None = None, year: str | None = None):
+    """Resolve an IMDb ID through TMDb after title/year plausibility checks."""
+    if not imdb_id:
+        return None
+    try:
+        response = requests.get(
+            f"https://api.themoviedb.org/3/find/{imdb_id}",
+            params={"api_key": TMDB_API_KEY, "external_source": "imdb_id"},
+            timeout=10,
+        )
+        data = response.json()
+    except Exception:
+        return None
+    movie_results = data.get("movie_results", [])
+    tv_results = data.get("tv_results", [])
+    requested_year = int(year) if year and str(year).isdigit() else None
+    plausible: list[tuple[float, dict, str]] = []
+    for candidate, media_type in [*( (item, "movie") for item in movie_results), *((item, "tv") for item in tv_results)]:
+        candidate_title = candidate.get("title") or candidate.get("name") or ""
+        date = candidate.get("release_date") or candidate.get("first_air_date") or ""
+        candidate_year = int(date[:4]) if str(date)[:4].isdigit() else None
+        title_score = similarity(title, candidate_title) if title else 1.0
+        year_ok = requested_year is None or candidate_year is None or abs(requested_year - candidate_year) <= 1
+        if title_score >= 0.55 and year_ok:
+            plausible.append((title_score, candidate, media_type))
+    if not plausible:
+        return None
+    _, candidate, media_type = max(plausible, key=lambda item: item[0])
+    return fetch_tmdb_bundle(candidate.get("id"), media_type=media_type)
 
 def fetch_omdb_imdb_data_with_fallback(imdb_id=None, title=None, year=None):
     """Liefert OMDb-Daten (imdb_id, imdb_rating, imdb_votes, plot).
