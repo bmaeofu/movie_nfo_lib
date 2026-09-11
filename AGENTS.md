@@ -1,0 +1,138 @@
+# Agent Instructions & Project Rules (movie_nfo_lib)
+
+## 1. Rolle
+
+- Zentrale Python-Library (`movie_metadata`), geteilt zwischen den Konsumenten `add_rating-ui`, `add_rating`, `movie-scraper-ui` und weiteren.
+- Installation in Anwendungen per `pip install movie-metadata @ git+https://…@<tag>` (privates Git-Repo, Build-Arg `GIT_TOKEN`).
+- Importe aus dieser Library bleiben hier; Konsumenten kopieren keinen Library-Code. Verhaltens-Änderungen wirken auf ALLE Konsumenten und müssen mit dem Besitzer abgestimmt werden.
+- Module: `config.py` (RunConfig), `text_utils.py`, `metadata.py`, `apis.py`, `llm.py`, `nfo_xml.py`, `candidates.py`. `nfo_template.nfo` als Paket-Daten für die NFO-Erstellung.
+
+## 2. Metadaten-Extraktion: Land & Jahr
+
+### 2.1 Quellen-Priorität (KRITISCH — NIE ÄNDERN)
+
+Der Recording-Service erzeugt `.txt` und `.log`; **nur diese beiden** liefern Land-/Jahr-Metadaten. Zu `Bergfried.mkv` gehören `Bergfried.txt` und `Bergfried.log`.
+
+Priorität (country, year):
+1. **`.txt`** (Recording-Service / EPG) – höchste Priorität.
+2. **`.log`** – Fallback NUR wenn kein `.txt` existiert.
+3. **`.nfo`** – das zu prüfende Ziel, KEINE primäre Metadatenquelle.
+4. **Dateiname (Stem)** – nur als Zusatz für Titel-Kandidaten.
+
+Extrahiert in `movie_metadata/metadata.py`: `extract_txt_meta_year_and_countries(...)` (.txt), `_extract_log_metadata(...)` (.log). Code, der Land/Jahr aus `.nfo` oder Dateiname zieht, obwohl `.txt` existiert und parsebar ist, ist ein Bug.
+
+### 2.2 Extraktion aus `.txt` (KRITISCH — HARTE REGELN)
+
+Land & Jahr stehen nur an wenigen Stellen:
+
+**Regel 1 – Info-Zeile (höchste Priorität):**
+```
+Info=(The Insider) - Spielfilm USA 1999
+```
+→ country `USA`, year `1999`.
+
+**Regel 2 – Description-Anfang vor dem ersten `|` (sekundär):**
+```
+Description=Historienfilm, Tschechien 2017|Martin Luther schlägt vor 500 Jahren …
+```
+→ aus dem Segment VOR dem ersten `|`: country `Tschechien`, year `2017`.
+
+**Regel 3 – Trailing-Metadaten nach dem Plot, `|`-getrennt (tertiär, NUR wenn Info-Zeile nichts enthält):**
+```
+…|Großbritannien, 1998
+```
+→ Nur wenn `Info=` kein Land/Jahr enthält.
+
+**Regel 4 – „England 1554." am Description-Anfang ist KEINE Quelle:**
+Historisches Setting, das wie Land+Jahr aussieht, aber NICHT per `|` vom Plot getrennt ist, gehört zur Handlung, nicht zu den Metadaten:
+```
+Description=England 1554. Unter der Herrschaft der katholischen Königin Mary …
+```
+→ `England 1554.` ist narrativer Kontext, nicht extrahierbar. Das `|` ist das kritische Trenn-Signal zwischen Metadaten und Plot.
+
+**Zusammenfassung der `|`-Regeln für `Description`:**
+- Text vor dem ersten `|` → Metadaten-Zone (Genre, Land, Jahr).
+- Text zwischen `|` → Plot.
+- Text nach dem letzten Plot-`|` → kann Trailing-Metadaten (Land, Jahr) enthalten – nur tertiär.
+- Text am Anfang OHNE `|` vor narrativem Inhalt → Plot, keine Metadaten.
+
+## 3. LLM-Client-Architektur (movie_metadata/llm.py)
+
+- `CLIENTS`-Dict mappt Instanz-Keys (`"mmdg"`, `"unraid"`) auf `{"base_url", "api_key", "client"}`.
+- `PREFERRED = "mmdg"`, `FALLBACK = "unraid"`. Diese Keys sind hartcodiert — NIE umbenennen.
+- `get_client_for_call()` ist der einzige Einstieg für die Client-Wahl; probiert Preferred zuerst, fällt zurück, cached Verfügbarkeit.
+- `_llm_call_with_client_fallback()` umschließt jeden LLM-Aufruf mit Model-Not-Found-Erkennung und automatischem Fallback (innerhalb von `run_llm`).
+- `ensure_llm_preflight()` muss vor der Verarbeitung laufen, wenn Plot-Vergleich aktiv ist. NIE umgehen.
+- `LLM_TIMEOUT` (env `ADD_RATING_LLM_TIMEOUT`, Default `2.0`), `DEBUG_LLM_SELECTION` (env `ADD_RATING_DEBUG_LLM=1`).
+- Globale mutable Caches (`UNAVAILABLE_MODELS_BY_CLIENT`, `VERIFIED_MODELS_BY_CLIENT`, `SMART_COMPARE_CACHE`, `active_client_key`) sind per `threading.RLock` geschützt. NIE neuen globalen mutable State ohne Lock anlegen.
+
+## 4. Caching (NICHT UMGEHEN)
+
+- `SMART_COMPARE_CACHE`: dedupliziert identische `smart_compare()`-Aufrufe (strikter Identitäts-Key). Aufrufer MÜSSEN `smart_compare_cached()` nutzen, nie roh `smart_compare()`.
+- `evaluated_candidates` (in der Kandidaten-Suche): cached bereits bewertete TMDb-IDs über Jahr-Fallback-Iterationen. NIE eine bereits bewertete Kandidaten-ID neu abrufen/bewerten.
+
+## 5. Relaxed-Fallback-Pfad (candidates.py)
+
+Wenn das primäre Filter alle Kandidaten entfernt (oft durch geringe mehrsprachige Titel-Ähnlichkeit):
+1. Rohe TMDb-Ergebnisse ohne Titel-Ähnlichkeits-Filter neu bewerten.
+2. TMDb-Plot je Kandidat gegen die lokale `.txt`-Description via `smart_compare_cached()`.
+3. `plot_llm_threshold = 0.75`; nur Kandidaten darüber gehen in die volle Bewertung via `compare_nfo_with_external()`.
+4. Log-Zeilen mit lesbarem Titel (nicht nur numerischer TMDb-ID).
+5. Titel-Enthält-Fallback nach erfolglosen Jahres-Offsets; Akzeptanzschwelle `low_score_threshold`.
+
+## 6. XML-Persistenz (movie_metadata/nfo_xml.py)
+
+- Alle `.nfo`-Schreibvorgänge über `persist_nfo_and_refresh()`. NIE `ET.tostring()` + `open().write()` direkt.
+- `upsert_rating()` für Rating-Knoten (eingebaute Dedup).
+- `set_tag_text()` für einfache Text-Tags mit korrekter Positionierung; Reihenfolge aus `nfo_template.nfo` via `get_template_tag_order()`/`find_insert_index_by_template()`.
+- `update_missing_artwork_in_nfo()` ergänzt NUR fehlendes Poster/Fanart (überschreibt vorhandene Werte nicht).
+
+## 7. Coding Guidelines
+
+- Volle Typannotationen; `str | None` statt `Optional[str]`; `dict[str, Any]` statt nacktem `Any`.
+- Regex-Patterns auf Modulebene kompilieren (nicht in Funktionen).
+- `APILimitReachedException` als „stop everything"-Signal; pro-Datei-Fehler fangen und loggen, nicht den Lauf crashen. Kein nacktes `except:`.
+- `read_text()` ist der kanonische Datei-Leser (Encoding-Fallback). NIE nacktes `open().read()` für Textdateien.
+- Pfade: `base_path = os.path.splitext(path)[0]`, dann Suffixe anhängen. NIE `path.replace('.nfo', '.txt')` (bricht bei `.mkv.log`).
+- Wo outfile/log_file im Scope sind: 3-Wege-Ausgabe `print` + `outfile.write` + `log_file.write`.
+- Deutsch für Inline-Erklärungen und Nutzer-Logs; Englisch bevorzugt für Docstrings und neue Code-Logik-Kommentare.
+
+## 8. Anti-Patterns (NIE)
+
+- Quellen-Priorität verletzen (Land/Jahr aus `.nfo`/Dateiname, wenn `.txt` parsebar existiert).
+- `|`-Trennung ignorieren (siehe Abschnitt 2.2).
+- Doppelte LLM-Aufrufe: nie roh `smart_compare()` statt `smart_compare_cached()`.
+- Doppelte TMDb-Abrufe innerhalb eines Rescrape-Zyklus (siehe 4).
+- Neuer globaler mutable State ohne `threading.RLock`.
+- Nacktes `except:`.
+- `ensure_llm_preflight()` bei Plot-Vergleich umgehen.
+
+## 9. Bekannte Stolpersteine
+
+- `"England 1554."` am Description-Anfang sieht nach Land+Jahr aus, ist es aber nicht (kein `|` vor narrativem Inhalt).
+- Instanz-Keys `"mmdg"`/`"unraid"` und `PREFERRED`/`FALLBACK` nicht umbenennen.
+- Vertrags- und Verhaltensänderungen an dieser Library wirken auf alle Konsumenten. Sie gehören in dieses AGENTS.md und in den Docstring der betroffenen Funktion und müssen mit dem Besitzer abgestimmt werden.
+
+## 10. Konfigurations- und Änderungsregeln
+
+- `RunConfig` in `config.py` ist die zentrale Konfiguration der Verarbeitung. Neue Laufzeitoptionen gehören in diese Dataclass und werden über `cfg` weitergereicht.
+- Keine globalen Konfigurationsvariablen und keine direkten Seiteneffekte aus neu eingeführten CLI-Argumenten.
+- `FASTMODEL = None` bedeutet, dass die zweistufige Fast-/Deep-LLM-Verarbeitung derzeit deaktiviert ist. Neue LLM-Pfade müssen die bestehende Auswahl- und Fallback-Logik verwenden.
+- Neue API-Aufrufe, die ein Rate-Limit erreichen können, müssen `APILimitReachedException` verwenden. Der aufrufende Verarbeitungslauf beendet sich kontrolliert und schreibt eine Zusammenfassung.
+- Neue Pfade dürfen keine direkten `compare_text*()`-Aufrufe hinzufügen. Für semantische Vergleiche gelten `smart_compare_cached()` und die vorhandenen LLM-Einstiegspunkte.
+- Neue gemeinsame Logik gehört in `movie_metadata/`, nicht in einen Konsumenten. Vorhandene Fallback-Logik, Architektur-Kommentare und Fehlerbehandlung nicht ohne nachgewiesenen Fehler löschen.
+
+## 11. Prüfung vor Änderungen
+
+- Vor einer Änderung an einer Funktion den vollständigen Funktionskörper und alle Aufrufer prüfen. Änderungen an öffentlichen Symbolen müssen auch Re-Exports und Konsumenten berücksichtigen.
+- Nach Änderungen an `.txt`-/`.log`-Extraktion die positiven und negativen Beispiele aus dem Extraktionsvertrag prüfen, insbesondere `England 1554.`.
+- Änderungen an Episodenmustern müssen positive Fälle wie `(7)`, `2x07`, `S01E02` und `Folge 5` sowie negative Fälle wie `(2011)` und normale Filmtitel prüfen.
+- Dokumente und Docstrings beschreiben den aktuellen Vertrag, nicht die Änderungsgeschichte. Präzise Beispiele sind besser als allgemeine Absichtserklärungen.
+
+## 12. Tests
+
+- Extrakttions-Tests leben in den Konsumenten-Repos (z. B. `add_rating-ui/tests/test_metadata.py`, u. a. `test_england_1554_not_metadata`).
+- Vor einem neuen Tag die extraktionsrelevanten Test-Suites der Konsumenten laufen lassen.
+- Nach einer Änderung an XML-Persistenz die Tests für Tag-Reihenfolge, Deduplication und Entfernung veralteter Werte ausführen.
+- Nach einer Änderung an LLM-Auswahl oder Fallbacks Preferred-, Fallback-, Model-Not-Found- und Timeout-Fälle prüfen.
+- Nach einer Änderung an Kandidatensuche Cache-Wiederverwendung und Titel-Enthält-Fallback prüfen.
