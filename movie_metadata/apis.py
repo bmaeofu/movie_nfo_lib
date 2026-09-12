@@ -89,6 +89,7 @@ def fetch_omdb_imdb_data(imdb_id):
         "imdb_rating": None,
         "imdb_votes": None,
         "plot": (data.get("Plot") or "").strip(),
+        "poster_url": (data.get("Poster") or "").strip() if data.get("Poster") not in (None, "N/A") else None,
     }
 
     rating = data.get("imdbRating")
@@ -135,6 +136,7 @@ def fetch_omdb_by_title_year(title, year=None):
         "imdb_rating": _parse_omdb_float(data.get("imdbRating")),
         "imdb_votes": _parse_omdb_votes(data.get("imdbVotes")),
         "plot": (data.get("Plot") or "").strip(),
+        "poster_url": (data.get("Poster") or "").strip() if data.get("Poster") not in (None, "N/A") else None,
         "title": (data.get("Title") or "").strip(),
         "year": (data.get("Year") or "").strip(),
     }

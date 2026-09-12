@@ -554,16 +554,22 @@ def load_and_populate_nfo_from_template(
     runtime = tmdb_detail.get('runtime')
     if runtime:
         set_tag_text(root, 'runtime', str(runtime), prefer_at_end=False)
-    # Artwork: populate only the new XML tree from TMDb paths.
+    # Artwork: TMDb zuerst, OMDb-Poster als Fallback.
     poster_path = (tmdb_detail.get('poster_path') or '').strip()
+    poster_url = (tmdb_detail.get('omdb_poster_url') or '').strip()
     thumb_elem = root.find('thumb')
-    if poster_path:
+    if poster_path or poster_url:
         if thumb_elem is None:
             thumb_elem = ET.Element('thumb')
             root.insert(find_insert_index_by_template(root, 'thumb') or 0, thumb_elem)
-        thumb_elem.set('aspect', 'poster')
-        thumb_elem.set('preview', f'https://image.tmdb.org/t/p/w500{poster_path}')
-        thumb_elem.text = f'https://image.tmdb.org/t/p/original{poster_path}'
+        if poster_path:
+            thumb_elem.set('aspect', 'poster')
+            thumb_elem.set('preview', f'https://image.tmdb.org/t/p/w500{poster_path}')
+            thumb_elem.text = f'https://image.tmdb.org/t/p/original{poster_path}'
+        else:
+            thumb_elem.set('aspect', 'poster')
+            thumb_elem.set('preview', poster_url)
+            thumb_elem.text = poster_url
     elif thumb_elem is not None:
         thumb_elem.attrib.clear()
         thumb_elem.text = None
@@ -705,14 +711,20 @@ def update_missing_artwork_in_nfo(nfo_path: str, tmdb_detail: dict[str, Any]) ->
 
     changed = False
     poster_path = (tmdb_detail.get('poster_path') or '').strip()
+    poster_url = (tmdb_detail.get('omdb_poster_url') or '').strip()
     thumb = root.find('thumb')
-    if poster_path and (thumb is None or not (thumb.text or '').strip()):
+    if (poster_path or poster_url) and (thumb is None or not (thumb.text or '').strip()):
         if thumb is None:
             thumb = ET.Element('thumb')
             root.insert(find_insert_index_by_template(root, 'thumb') or 0, thumb)
-        thumb.set('aspect', 'poster')
-        thumb.set('preview', f'https://image.tmdb.org/t/p/w500{poster_path}')
-        thumb.text = f'https://image.tmdb.org/t/p/original{poster_path}'
+        if poster_path:
+            thumb.set('aspect', 'poster')
+            thumb.set('preview', f'https://image.tmdb.org/t/p/w500{poster_path}')
+            thumb.text = f'https://image.tmdb.org/t/p/original{poster_path}'
+        else:
+            thumb.set('aspect', 'poster')
+            thumb.set('preview', poster_url)
+            thumb.text = poster_url
         changed = True
 
     backdrop_path = (tmdb_detail.get('backdrop_path') or '').strip()
