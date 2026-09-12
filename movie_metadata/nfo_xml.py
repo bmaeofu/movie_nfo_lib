@@ -806,6 +806,40 @@ def validate_and_update_movie_artwork(
     return changed
 
 
+
+def validate_movie_artwork_root(
+    root: ET.Element,
+    tmdb_detail: dict[str, Any],
+    omdb_poster_url: str | None = None,
+) -> bool:
+    """Validiert/repariert Film-Poster/Fanart in einem XML-Baum."""
+    changed = False
+    poster = root.find('thumb')
+    poster_url = (poster.text or '').strip() if poster is not None and poster.get('aspect') == 'poster' else ''
+    if poster is None or not _artwork_url_is_valid(poster_url):
+        path = (tmdb_detail.get('poster_path') or '').strip()
+        replacement = f'https://image.tmdb.org/t/p/original{path}' if path else (omdb_poster_url or '')
+        if replacement:
+            if poster is None:
+                poster = ET.Element('thumb')
+                root.insert(find_insert_index_by_template(root, 'thumb') or 0, poster)
+            poster.set('aspect', 'poster')
+            poster.set('preview', f'https://image.tmdb.org/t/p/w500{path}' if path else replacement)
+            poster.text = replacement
+            changed = True
+    fanart = root.find('fanart')
+    fan_thumb = fanart.find('thumb') if fanart is not None else None
+    if fan_thumb is None or not _artwork_url_is_valid((fan_thumb.text or '').strip()):
+        path = (tmdb_detail.get('backdrop_path') or '').strip()
+        if path:
+            if fanart is None:
+                fanart = ET.SubElement(root, 'fanart')
+            if fan_thumb is None:
+                fan_thumb = ET.SubElement(fanart, 'thumb')
+            fan_thumb.set('preview', f'https://image.tmdb.org/t/p/w780{path}')
+            fan_thumb.text = f'https://image.tmdb.org/t/p/original{path}'
+            changed = True
+    return changed
 # ---------------------------------------------------------------------------
 # Highest-votes default & update-date
 # ---------------------------------------------------------------------------
