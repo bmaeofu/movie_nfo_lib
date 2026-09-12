@@ -710,7 +710,7 @@ def update_missing_artwork_in_nfo(nfo_path: str, tmdb_detail: dict[str, Any]) ->
     except (OSError, ET.ParseError):
         return False
 
-    changed = False
+    changed = _remove_legacy_movie_thumbs(root)
     poster_path = (tmdb_detail.get('poster_path') or '').strip()
     poster_url = (tmdb_detail.get('omdb_poster_url') or '').strip()
     thumb = root.find('thumb')
@@ -748,6 +748,19 @@ def update_missing_artwork_in_nfo(nfo_path: str, tmdb_detail: dict[str, Any]) ->
 
     if changed:
         write_xml_tree(tree, nfo_path)
+    return changed
+
+def _remove_legacy_movie_thumbs(root: ET.Element) -> bool:
+    """Entfernt zusätzliche direkte Film-Thumbs, Actor-Thumbs bleiben erhalten."""
+    direct = root.findall('thumb')
+    if len(direct) <= 1:
+        return False
+    valid = next((item for item in direct if item.get('aspect') == 'poster' and (item.text or '').strip()), direct[0])
+    changed = False
+    for item in direct:
+        if item is not valid:
+            root.remove(item)
+            changed = True
     return changed
 
 def _artwork_url_is_valid(url: str | None) -> bool:
@@ -800,7 +813,7 @@ def validate_and_update_movie_artwork(
                 fan_thumb = ET.SubElement(fanart, 'thumb')
             fan_thumb.set('preview', f'https://image.tmdb.org/t/p/w780{path}')
             fan_thumb.text = f'https://image.tmdb.org/t/p/original{path}'
-            changed = True
+    changed = _remove_legacy_movie_thumbs(root)
     if changed:
         write_xml_tree(tree, nfo_path)
     return changed
@@ -839,6 +852,8 @@ def validate_movie_artwork_root(
             fan_thumb.set('preview', f'https://image.tmdb.org/t/p/w780{path}')
             fan_thumb.text = f'https://image.tmdb.org/t/p/original{path}'
             changed = True
+    if _remove_legacy_movie_thumbs(root):
+        changed = True
     return changed
 # ---------------------------------------------------------------------------
 # Highest-votes default & update-date

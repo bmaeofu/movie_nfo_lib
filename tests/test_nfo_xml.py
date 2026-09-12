@@ -103,3 +103,17 @@ def test_artwork_update_treats_thumb_without_poster_aspect_as_missing(tmp_path) 
     assert poster is not None
     assert poster.get('aspect') == 'poster'
     assert poster.text == 'https://image.tmdb.org/t/p/original/new.jpg'
+
+def test_artwork_update_removes_extra_direct_movie_thumbs(tmp_path) -> None:
+    from movie_metadata.nfo_xml import validate_and_update_movie_artwork
+
+    nfo = tmp_path / "duplicates.nfo"
+    nfo.write_text(
+        '<movie><thumb aspect="poster">https://image.tmdb.org/t/p/original/a.jpg</thumb>'
+        '<thumb>http://imgobject.com/old.jpg</thumb><fanart /></movie>',
+        encoding='utf-8',
+    )
+    assert validate_and_update_movie_artwork(str(nfo), {"poster_path": "/a.jpg"}) is True
+    root = ET.parse(nfo).getroot()
+    assert len(root.findall('thumb')) == 1
+    assert root.find('thumb').get('aspect') == 'poster'
