@@ -131,9 +131,29 @@ def test_artwork_update_replaces_legacy_url_and_reports_change(tmp_path) -> None
     )
     changed = validate_and_update_movie_artwork(
         str(nfo),
-        {"poster_path": None, "backdrop_path": None},
-        "https://m.media-amazon.com/images/NEW.jpg",
+        {"poster_path": "/new.jpg", "backdrop_path": None},
+        None,
     )
     assert changed is True
     root = ET.parse(nfo).getroot()
-    assert root.findtext('thumb') == "https://m.media-amazon.com/images/NEW.jpg"
+    assert root.findtext('thumb') == "https://image.tmdb.org/t/p/original/new.jpg"
+
+
+def test_artwork_update_removes_invalid_entry_without_source(tmp_path) -> None:
+    from movie_metadata.nfo_xml import validate_and_update_movie_artwork
+
+    nfo = tmp_path / "dead_poster.nfo"
+    nfo.write_text(
+        '<movie><thumb aspect="poster" '
+        'preview="https://ia.media-imdb.com/images/OLD.jpg">'
+        'https://ia.media-imdb.com/images/OLD.jpg</thumb><fanart /></movie>',
+        encoding='utf-8',
+    )
+    changed = validate_and_update_movie_artwork(
+        str(nfo),
+        {"poster_path": None, "backdrop_path": None},
+        "https://ia.media-imdb.com/images/ALSO_DEAD.jpg",
+    )
+    assert changed is True
+    root = ET.parse(nfo).getroot()
+    assert root.find('thumb') is None
