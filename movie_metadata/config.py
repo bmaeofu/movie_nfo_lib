@@ -73,3 +73,4 @@ class RunConfig:
     max_tokens_deep: int = max_tokens_deep_expl
     update_missing_artwork: bool = False  # bestehende NFOs um fehlendes TMDb-Artwork ergänzen
     delete_scrapefail_marker: bool = False  # --delete-scrapefail-marker: Marker vor dem Scan löschen
+    report_artwork: bool = False  # --report-artwork: vorhandene NFOs nur auf Artwork-Probleme prüfen (keine Änderung)
