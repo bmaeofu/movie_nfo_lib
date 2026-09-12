@@ -85,3 +85,21 @@ def test_template_population_does_not_emit_missing_artwork_urls(tmp_path) -> Non
     assert root.find('thumb').attrib == {}
     assert not root.findtext('thumb')
     assert not root.findtext('fanart/thumb')
+
+def test_artwork_update_treats_thumb_without_poster_aspect_as_missing(tmp_path) -> None:
+    from movie_metadata.nfo_xml import update_missing_artwork_in_nfo
+
+    nfo = tmp_path / "legacy.nfo"
+    nfo.write_text(
+        '<movie><thumb>https://old.example/poster.jpg</thumb><fanart /></movie>',
+        encoding='utf-8',
+    )
+    changed = update_missing_artwork_in_nfo(
+        str(nfo), {"poster_path": "/new.jpg", "backdrop_path": None}
+    )
+    assert changed is True
+    root = ET.parse(nfo).getroot()
+    poster = root.find('thumb')
+    assert poster is not None
+    assert poster.get('aspect') == 'poster'
+    assert poster.text == 'https://image.tmdb.org/t/p/original/new.jpg'

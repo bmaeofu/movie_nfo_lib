@@ -713,7 +713,12 @@ def update_missing_artwork_in_nfo(nfo_path: str, tmdb_detail: dict[str, Any]) ->
     poster_path = (tmdb_detail.get('poster_path') or '').strip()
     poster_url = (tmdb_detail.get('omdb_poster_url') or '').strip()
     thumb = root.find('thumb')
-    if (poster_path or poster_url) and (thumb is None or not (thumb.text or '').strip()):
+    poster_present = bool(
+        thumb is not None
+        and thumb.get('aspect') == 'poster'
+        and (thumb.text or '').strip()
+    )
+    if (poster_path or poster_url) and not poster_present:
         if thumb is None:
             thumb = ET.Element('thumb')
             root.insert(find_insert_index_by_template(root, 'thumb') or 0, thumb)
