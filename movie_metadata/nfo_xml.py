@@ -762,14 +762,16 @@ def _movie_poster_thumbs(root: ET.Element) -> list[ET.Element]:
     ]
 
 
-def _remove_legacy_movie_thumbs(root: ET.Element) -> bool:
+def _remove_legacy_movie_thumbs(root: ET.Element, changes: list | None = None) -> bool:
     """Entfernt direkte Film-Thumbs mit veraltetem Host; Set-/Actor-Artwork bleibt."""
     changed = False
     for item in root.findall('thumb'):
-        url = (item.text or '').lower()
-        if any(host in url for host in _LEGACY_ARTWORK_HOSTS):
+        url = (item.text or '').strip()
+        if any(host in url.lower() for host in _LEGACY_ARTWORK_HOSTS):
             root.remove(item)
             changed = True
+            if changes is not None:
+                changes.append((item.get('aspect') or 'thumb', url, 'entfernt'))
     return changed
 
 def _artwork_url_is_valid(url: str | None) -> bool:
@@ -801,6 +803,7 @@ def validate_and_update_movie_artwork(
     nfo_path: str,
     tmdb_detail: dict[str, Any],
     omdb_poster_url: str | None = None,
+    changes: list | None = None,
 ) -> bool:
     """Validiert/repariert nur Film-Poster und Fanart; Actor-Thumbs bleiben unverändert.
 
@@ -812,7 +815,7 @@ def validate_and_update_movie_artwork(
         root = tree.getroot()
     except (OSError, ET.ParseError):
         return False
-    changed = validate_movie_artwork_root(root, tmdb_detail, omdb_poster_url)
+    changed = validate_movie_artwork_root(root, tmdb_detail, omdb_poster_url, changes)
     if changed:
         write_xml_tree(tree, nfo_path)
     return changed
@@ -823,6 +826,7 @@ def validate_movie_artwork_root(
     root: ET.Element,
     tmdb_detail: dict[str, Any],
     omdb_poster_url: str | None = None,
+    changes: list | None = None,
 ) -> bool:
     """Prüft/repariert Film-Poster und Fanart in einem XML-Baum.
 
@@ -847,6 +851,7 @@ def validate_movie_artwork_root(
         elif omdb_poster_url and _artwork_url_is_valid(omdb_poster_url):
             replacement = preview = omdb_poster_url
         target = posters[0] if posters else None
+        old_poster = (target.text or '').strip() if target is not None else ''
         if replacement:
             if target is None:
                 target = ET.Element('thumb')
@@ -855,12 +860,17 @@ def validate_movie_artwork_root(
             target.set('preview', preview)
             target.text = replacement
             changed = True
+            if changes is not None:
+                changes.append(('poster', old_poster or '-', replacement))
         for item in posters:
             if item is target and replacement:
                 continue
             if not _artwork_url_is_valid((item.text or '').strip()):
+                removed_url = (item.text or '').strip()
                 root.remove(item)
                 changed = True
+                if changes is not None:
+                    changes.append(('poster', removed_url, 'entfernt'))
 
     # --- Fanart (alle `fanart/thumb`) ---
     fanart = root.find('fanart')
@@ -871,15 +881,21 @@ def validate_movie_artwork_root(
             if fanart is None:
                 fanart = ET.SubElement(root, 'fanart')
             target = fan_thumbs[0] if fan_thumbs else ET.SubElement(fanart, 'thumb')
+            old_fanart = (target.text or '').strip()
             target.set('preview', f'https://image.tmdb.org/t/p/w780{backdrop}')
             target.text = f'https://image.tmdb.org/t/p/original{backdrop}'
             changed = True
+            if changes is not None:
+                changes.append(('fanart', old_fanart or '-', f'https://image.tmdb.org/t/p/original{backdrop}'))
         else:
             for item in fan_thumbs:
+                removed_url = (item.text or '').strip()
                 fanart.remove(item)
                 changed = True
+                if changes is not None:
+                    changes.append(('fanart', removed_url, 'entfernt'))
 
-    if _remove_legacy_movie_thumbs(root):
+    if _remove_legacy_movie_thumbs(root, changes):
         changed = True
     return changed
 # ---------------------------------------------------------------------------

@@ -185,6 +185,26 @@ def test_artwork_update_removes_only_legacy_thumb_among_many(tmp_path) -> None:
     assert thumbs.count('poster') == 1
 
 
+def test_artwork_update_reports_recorded_changes(tmp_path) -> None:
+    from movie_metadata.nfo_xml import validate_movie_artwork_root
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(
+        '<movie>'
+        '<thumb aspect="poster">http://cf2.imgobject.com/old.jpg</thumb>'
+        '</movie>'
+    )
+    changes: list = []
+    assert validate_movie_artwork_root(
+        root, {"poster_path": "/new.jpg", "backdrop_path": None}, None, changes
+    ) is True
+    assert changes
+    kind, old_value, new_value = changes[0]
+    assert kind == 'poster'
+    assert 'imgobject.com' in old_value
+    assert new_value == 'https://image.tmdb.org/t/p/original/new.jpg'
+
+
 def test_artwork_update_removes_invalid_entry_without_source(tmp_path) -> None:
     from movie_metadata.nfo_xml import validate_and_update_movie_artwork
 
