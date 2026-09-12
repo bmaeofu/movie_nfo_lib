@@ -764,7 +764,9 @@ def _remove_legacy_movie_thumbs(root: ET.Element) -> bool:
     return changed
 
 def _artwork_url_is_valid(url: str | None) -> bool:
-    if not url or "imgobject.com" in url.lower():
+    if not url or any(host in url.lower() for host in (
+        "imgobject.com", "ia.media-imdb.com", "media-imdb.com",
+    )):
         return False
     try:
         response = requests.get(url, stream=True, timeout=10)
