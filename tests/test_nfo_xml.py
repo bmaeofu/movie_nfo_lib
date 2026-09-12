@@ -139,6 +139,52 @@ def test_artwork_update_replaces_legacy_url_and_reports_change(tmp_path) -> None
     assert root.findtext('thumb') == "https://image.tmdb.org/t/p/original/new.jpg"
 
 
+def test_artwork_update_keeps_set_and_multiple_poster_entries(tmp_path) -> None:
+    from movie_metadata.nfo_xml import validate_and_update_movie_artwork
+
+    nfo = tmp_path / "set_artwork.nfo"
+    nfo.write_text(
+        '<movie>'
+        '<thumb aspect="set.poster">https://image.tmdb.org/t/p/original/set.jpg</thumb>'
+        '<thumb aspect="set.fanart">https://image.tmdb.org/t/p/original/setf.jpg</thumb>'
+        '<thumb aspect="poster">https://image.tmdb.org/t/p/original/p1.jpg</thumb>'
+        '<thumb aspect="poster">https://image.tmdb.org/t/p/original/p2.jpg</thumb>'
+        '<thumb aspect="landscape">https://image.tmdb.org/t/p/original/l1.jpg</thumb>'
+        '<fanart><thumb>https://image.tmdb.org/t/p/original/f1.jpg</thumb></fanart>'
+        '</movie>',
+        encoding='utf-8',
+    )
+    changed = validate_and_update_movie_artwork(
+        str(nfo), {"poster_path": None, "backdrop_path": None}
+    )
+    assert changed is False
+    root = ET.parse(nfo).getroot()
+    assert len(root.findall('thumb')) == 5
+    assert root.find('fanart').findall('thumb')
+
+
+def test_artwork_update_removes_only_legacy_thumb_among_many(tmp_path) -> None:
+    from movie_metadata.nfo_xml import validate_and_update_movie_artwork
+
+    nfo = tmp_path / "mixed.nfo"
+    nfo.write_text(
+        '<movie>'
+        '<thumb aspect="set.poster">https://image.tmdb.org/t/p/original/set.jpg</thumb>'
+        '<thumb aspect="poster">https://image.tmdb.org/t/p/original/ok.jpg</thumb>'
+        '<thumb aspect="poster">http://cf2.imgobject.com/t/p/original/old.jpg</thumb>'
+        '<fanart><thumb>https://image.tmdb.org/t/p/original/f1.jpg</thumb></fanart>'
+        '</movie>',
+        encoding='utf-8',
+    )
+    assert validate_and_update_movie_artwork(
+        str(nfo), {"poster_path": None, "backdrop_path": None}
+    ) is True
+    root = ET.parse(nfo).getroot()
+    thumbs = [t.get('aspect') for t in root.findall('thumb')]
+    assert 'set.poster' in thumbs
+    assert thumbs.count('poster') == 1
+
+
 def test_artwork_update_removes_invalid_entry_without_source(tmp_path) -> None:
     from movie_metadata.nfo_xml import validate_and_update_movie_artwork
 

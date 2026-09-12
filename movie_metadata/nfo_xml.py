@@ -750,15 +750,24 @@ def update_missing_artwork_in_nfo(nfo_path: str, tmdb_detail: dict[str, Any]) ->
         write_xml_tree(tree, nfo_path)
     return changed
 
+#: Veraltete Artwork-Hosts, die nicht mehr geladen werden können.
+_LEGACY_ARTWORK_HOSTS = ("imgobject.com", "ia.media-imdb.com", "media-imdb.com")
+
+
+def _movie_poster_thumbs(root: ET.Element) -> list[ET.Element]:
+    """Direkte Film-Poster (`aspect="poster"`), ohne Set-/Landscape-Artwork."""
+    return [
+        item for item in root.findall('thumb')
+        if (item.get('aspect') or '').strip().lower() == 'poster'
+    ]
+
+
 def _remove_legacy_movie_thumbs(root: ET.Element) -> bool:
-    """Entfernt zusätzliche direkte Film-Thumbs, Actor-Thumbs bleiben erhalten."""
-    direct = root.findall('thumb')
-    if len(direct) <= 1:
-        return False
-    valid = next((item for item in direct if item.get('aspect') == 'poster' and (item.text or '').strip()), direct[0])
+    """Entfernt direkte Film-Thumbs mit veraltetem Host; Set-/Actor-Artwork bleibt."""
     changed = False
-    for item in direct:
-        if item is not valid:
+    for item in root.findall('thumb'):
+        url = (item.text or '').lower()
+        if any(host in url for host in _LEGACY_ARTWORK_HOSTS):
             root.remove(item)
             changed = True
     return changed
@@ -822,11 +831,13 @@ def validate_movie_artwork_root(
     """
     changed = False
 
-    # --- Poster ---
-    poster = root.find('thumb')
-    poster_url = (poster.text or '').strip() if poster is not None and poster.get('aspect') == 'poster' else ''
-    poster_ok = bool(poster is not None and poster_url and _artwork_url_is_valid(poster_url))
-    if not poster_ok:
+    # --- Poster (alle `aspect="poster"`-Einträge, Set-Artwork ausgenommen) ---
+    posters = _movie_poster_thumbs(root)
+    valid_poster = next(
+        (item for item in posters if _artwork_url_is_valid((item.text or '').strip())),
+        None,
+    )
+    if valid_poster is None:
         tmdb_path = (tmdb_detail.get('poster_path') or '').strip()
         replacement = ''
         preview = ''
@@ -835,36 +846,38 @@ def validate_movie_artwork_root(
             preview = f'https://image.tmdb.org/t/p/w500{tmdb_path}'
         elif omdb_poster_url and _artwork_url_is_valid(omdb_poster_url):
             replacement = preview = omdb_poster_url
+        target = posters[0] if posters else None
         if replacement:
-            if poster is None:
-                poster = ET.Element('thumb')
-                root.insert(find_insert_index_by_template(root, 'thumb') or 0, poster)
-            poster.set('aspect', 'poster')
-            poster.set('preview', preview)
-            poster.text = replacement
+            if target is None:
+                target = ET.Element('thumb')
+                root.insert(find_insert_index_by_template(root, 'thumb') or 0, target)
+            target.set('aspect', 'poster')
+            target.set('preview', preview)
+            target.text = replacement
             changed = True
-        elif poster is not None:
-            # Ungültiger Eintrag ohne gültige Ersatzquelle wird entfernt.
-            root.remove(poster)
-            changed = True
+        for item in posters:
+            if item is target and replacement:
+                continue
+            if not _artwork_url_is_valid((item.text or '').strip()):
+                root.remove(item)
+                changed = True
 
-    # --- Fanart ---
+    # --- Fanart (alle `fanart/thumb`) ---
     fanart = root.find('fanart')
-    fan_thumb = fanart.find('thumb') if fanart is not None else None
-    fan_url = (fan_thumb.text or '').strip() if fan_thumb is not None else ''
-    if fan_thumb is None or not (fan_url and _artwork_url_is_valid(fan_url)):
+    fan_thumbs = fanart.findall('thumb') if fanart is not None else []
+    if not any(_artwork_url_is_valid((item.text or '').strip()) for item in fan_thumbs):
         backdrop = (tmdb_detail.get('backdrop_path') or '').strip()
         if backdrop:
             if fanart is None:
                 fanart = ET.SubElement(root, 'fanart')
-            if fan_thumb is None:
-                fan_thumb = ET.SubElement(fanart, 'thumb')
-            fan_thumb.set('preview', f'https://image.tmdb.org/t/p/w780{backdrop}')
-            fan_thumb.text = f'https://image.tmdb.org/t/p/original{backdrop}'
+            target = fan_thumbs[0] if fan_thumbs else ET.SubElement(fanart, 'thumb')
+            target.set('preview', f'https://image.tmdb.org/t/p/w780{backdrop}')
+            target.text = f'https://image.tmdb.org/t/p/original{backdrop}'
             changed = True
-        elif fan_thumb is not None:
-            fanart.remove(fan_thumb)
-            changed = True
+        else:
+            for item in fan_thumbs:
+                fanart.remove(item)
+                changed = True
 
     if _remove_legacy_movie_thumbs(root):
         changed = True
