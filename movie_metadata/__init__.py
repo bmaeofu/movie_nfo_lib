@@ -23,3 +23,6 @@ from movie_metadata.config import (
     max_tokens_deep_expl,
     max_tokens_fast,
 )
+
+#: Uebernommen aus dem jeweiligen Git-Tag des Library-Repos; bei jedem Release bumpen.
+__version__ = "1.0.40"

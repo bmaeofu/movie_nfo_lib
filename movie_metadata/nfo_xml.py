@@ -815,7 +815,8 @@ def validate_and_update_movie_artwork(
                 fan_thumb = ET.SubElement(fanart, 'thumb')
             fan_thumb.set('preview', f'https://image.tmdb.org/t/p/w780{path}')
             fan_thumb.text = f'https://image.tmdb.org/t/p/original{path}'
-    changed = _remove_legacy_movie_thumbs(root)
+    if _remove_legacy_movie_thumbs(root):
+        changed = True
     if changed:
         write_xml_tree(tree, nfo_path)
     return changed
