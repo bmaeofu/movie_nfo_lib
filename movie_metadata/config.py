@@ -74,3 +74,4 @@ class RunConfig:
     update_missing_artwork: bool = False  # bestehende NFOs um fehlendes TMDb-Artwork ergänzen
     delete_scrapefail_marker: bool = False  # --delete-scrapefail-marker: Marker vor dem Scan löschen
     report_artwork: bool = False  # --report-artwork: vorhandene NFOs nur auf Artwork-Probleme prüfen (keine Änderung)
+    mark_artwork_problems: bool = False  # --mark-artwork-problems: nfostatus bei Poster-Problemen setzen
