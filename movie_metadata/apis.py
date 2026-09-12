@@ -61,6 +61,14 @@ def get_best_tmdb_plot(tmdb_id, api_key, current_plot=None):
 
     return current_plot
 
+def _normalize_omdb_poster_url(value: str | None) -> str | None:
+    url = (value or '').strip()
+    if not url or url == 'N/A':
+        return None
+    return url.replace('://ia.media-imdb.com/', '://m.media-amazon.com/').replace(
+        '://media-imdb.com/', '://m.media-amazon.com/'
+    )
+
 
 def fetch_omdb_imdb_data(imdb_id):
     if not imdb_id:
@@ -89,7 +97,7 @@ def fetch_omdb_imdb_data(imdb_id):
         "imdb_rating": None,
         "imdb_votes": None,
         "plot": (data.get("Plot") or "").strip(),
-        "poster_url": (data.get("Poster") or "").strip() if data.get("Poster") not in (None, "N/A") else None,
+        "poster_url": _normalize_omdb_poster_url(data.get("Poster")),
     }
 
     rating = data.get("imdbRating")
@@ -136,7 +144,7 @@ def fetch_omdb_by_title_year(title, year=None):
         "imdb_rating": _parse_omdb_float(data.get("imdbRating")),
         "imdb_votes": _parse_omdb_votes(data.get("imdbVotes")),
         "plot": (data.get("Plot") or "").strip(),
-        "poster_url": (data.get("Poster") or "").strip() if data.get("Poster") not in (None, "N/A") else None,
+        "poster_url": _normalize_omdb_poster_url(data.get("Poster")),
         "title": (data.get("Title") or "").strip(),
         "year": (data.get("Year") or "").strip(),
     }
