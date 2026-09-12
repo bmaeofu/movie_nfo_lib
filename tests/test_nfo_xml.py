@@ -205,6 +205,23 @@ def test_artwork_update_reports_recorded_changes(tmp_path) -> None:
     assert new_value == 'https://image.tmdb.org/t/p/original/new.jpg'
 
 
+def test_new_fanart_uses_template_order(tmp_path) -> None:
+    import xml.etree.ElementTree as ET
+    from movie_metadata.nfo_xml import validate_movie_artwork_root
+
+    root = ET.fromstring(
+        '<movie><title>T</title><thumb aspect="poster">'
+        'https://image.tmdb.org/t/p/original/p.jpg</thumb>'
+        '<playcount>0</playcount></movie>'
+    )
+    assert validate_movie_artwork_root(
+        root, {"poster_path": None, "backdrop_path": "/b.jpg"}
+    ) is True
+    tags = [child.tag for child in root]
+    assert tags.index('fanart') == tags.index('thumb') + 1
+    assert tags.index('fanart') < tags.index('playcount')
+
+
 def test_artwork_update_removes_invalid_entry_without_source(tmp_path) -> None:
     from movie_metadata.nfo_xml import validate_and_update_movie_artwork
 

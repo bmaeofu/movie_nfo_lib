@@ -879,7 +879,8 @@ def validate_movie_artwork_root(
         backdrop = (tmdb_detail.get('backdrop_path') or '').strip()
         if backdrop:
             if fanart is None:
-                fanart = ET.SubElement(root, 'fanart')
+                fanart = ET.Element('fanart')
+                root.insert(find_insert_index_by_template(root, 'fanart') or len(root), fanart)
             target = fan_thumbs[0] if fan_thumbs else ET.SubElement(fanart, 'thumb')
             old_fanart = (target.text or '').strip()
             target.set('preview', f'https://image.tmdb.org/t/p/w780{backdrop}')
