@@ -2,7 +2,7 @@
 
 import os
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 class APILimitReachedException(Exception):
@@ -74,4 +74,5 @@ class RunConfig:
     update_missing_artwork: bool = False  # bestehende NFOs um fehlendes TMDb-Artwork ergänzen
     delete_scrapefail_marker: bool = False  # --delete-scrapefail-marker: Marker vor dem Scan löschen
     report_artwork: bool = False  # --report-artwork: vorhandene NFOs nur auf Artwork-Probleme prüfen (keine Änderung)
+    ignored_dirs: list[str] = field(default_factory=list)  # --ignored-dirs: pro Lauf ausgewählte Verzeichnisse überspringen
     mark_artwork_problems: bool = False  # --mark-artwork-problems: nfostatus bei Poster-Problemen setzen
