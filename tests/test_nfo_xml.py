@@ -1,6 +1,25 @@
 import xml.etree.ElementTree as ET
 
+import pytest
+
+from movie_metadata import nfo_xml
 from movie_metadata.nfo_xml import set_default_to_highest_votes
+
+
+@pytest.fixture(autouse=True)
+def _offline_artwork_check(monkeypatch):
+    """Erreichbarkeitsprüfung offline und deterministisch.
+
+    Bildet die Produktionsregel nach: veraltete Hosts werden verworfen, alles
+    andere gilt als erreichbar. Tests mit toten URLs überschreiben das gezielt.
+    """
+    def fake(url: str | None) -> bool:
+        lowered = (url or '').lower()
+        if not lowered:
+            return False
+        return not any(host in lowered for host in nfo_xml.LEGACY_ARTWORK_HOSTS)
+
+    monkeypatch.setattr(nfo_xml, "_url_returns_image", fake)
 
 
 def test_source_rating_wins_tie_with_existing_default() -> None:
@@ -310,7 +329,7 @@ DEAD_AMAZON_POSTER = (
 def test_template_population_rejects_unreachable_omdb_poster(tmp_path, monkeypatch) -> None:
     from movie_metadata import nfo_xml
 
-    monkeypatch.setattr(nfo_xml, "_artwork_url_is_valid", lambda _url: False)
+    monkeypatch.setattr(nfo_xml, "_url_returns_image", lambda _url: False)
     template = tmp_path / 'template.nfo'
     template.write_text(
         '<movie><thumb>alt</thumb><fanart><thumb>alt</thumb></fanart></movie>',
@@ -331,7 +350,7 @@ def test_artwork_update_rejects_unreachable_omdb_poster(tmp_path, monkeypatch) -
     from movie_metadata import nfo_xml
     from movie_metadata.nfo_xml import update_missing_artwork_in_nfo
 
-    monkeypatch.setattr(nfo_xml, "_artwork_url_is_valid", lambda _url: False)
+    monkeypatch.setattr(nfo_xml, "_url_returns_image", lambda _url: False)
     nfo = tmp_path / "dead_omdb.nfo"
     nfo.write_text('<movie><fanart /></movie>', encoding='utf-8')
 
@@ -340,3 +359,78 @@ def test_artwork_update_rejects_unreachable_omdb_poster(tmp_path, monkeypatch) -
     assert changed is False
     root = ET.parse(nfo).getroot()
     assert not root.findtext('thumb')
+
+
+def test_template_population_rejects_dead_tmdb_artwork(tmp_path, monkeypatch) -> None:
+    """Auch TMDb-URLs werden vor dem Schreiben geprüft (Anforderung: kein toter Link in der NFO)."""
+    monkeypatch.setattr(nfo_xml, "_url_returns_image", lambda _url: False)
+    template = tmp_path / 'template.nfo'
+    template.write_text(
+        '<movie><thumb>alt</thumb><fanart><thumb>alt</thumb></fanart></movie>',
+        encoding='utf-8',
+    )
+
+    root = load_and_populate_nfo_from_template(
+        {'title': 'Tot', 'poster_path': '/dead.jpg', 'backdrop_path': '/dead_back.jpg'},
+        template_path=template,
+    )
+
+    assert root is not None
+    assert not root.findtext('thumb')
+    assert not root.findtext('fanart/thumb')
+
+
+def test_template_population_checks_each_url_once(tmp_path, monkeypatch) -> None:
+    """Pro Bild genau eine Prüfung: Original geprüft, Vorschau aus demselben Pfad abgeleitet."""
+    calls: list[str] = []
+
+    def record(url: str | None) -> bool:
+        calls.append(url or '')
+        return True
+
+    monkeypatch.setattr(nfo_xml, "_url_returns_image", record)
+    template = tmp_path / 'template.nfo'
+    template.write_text('<movie><thumb /><fanart><thumb /></fanart></movie>', encoding='utf-8')
+
+    root = load_and_populate_nfo_from_template(
+        {'poster_path': '/poster.jpg', 'backdrop_path': '/backdrop.jpg'},
+        template_path=template,
+    )
+
+    assert calls == [
+        'https://image.tmdb.org/t/p/original/poster.jpg',
+        'https://image.tmdb.org/t/p/original/backdrop.jpg',
+    ]
+    assert root.find('thumb').get('preview') == 'https://image.tmdb.org/t/p/w500/poster.jpg'
+    assert root.findtext('thumb') == 'https://image.tmdb.org/t/p/original/poster.jpg'
+
+
+def test_artwork_update_rejects_dead_tmdb_poster(tmp_path, monkeypatch) -> None:
+    """Reparatur schreibt nur erreichbare Ersatz-URLs."""
+    from movie_metadata.nfo_xml import update_missing_artwork_in_nfo
+
+    monkeypatch.setattr(nfo_xml, "_url_returns_image", lambda _url: False)
+    nfo = tmp_path / "dead_tmdb.nfo"
+    nfo.write_text('<movie><fanart /></movie>', encoding='utf-8')
+
+    changed = update_missing_artwork_in_nfo(str(nfo), {'poster_path': '/dead.jpg'})
+
+    assert changed is False
+    assert not ET.parse(nfo).getroot().findtext('thumb')
+
+
+def test_validator_drops_poster_when_replacement_is_dead(tmp_path, monkeypatch) -> None:
+    """Totes Ersatz-Artwork wird verworfen; unerreichbares Poster wird entfernt."""
+    from movie_metadata.nfo_xml import validate_and_update_movie_artwork
+
+    monkeypatch.setattr(nfo_xml, "_url_returns_image", lambda _url: False)
+    nfo = tmp_path / "replacement_dead.nfo"
+    nfo.write_text(
+        '<movie><thumb aspect="poster">http://imgobject.com/old.jpg</thumb><fanart /></movie>',
+        encoding='utf-8',
+    )
+
+    changed = validate_and_update_movie_artwork(str(nfo), {'poster_path': '/dead.jpg'})
+
+    assert changed is True
+    assert not ET.parse(nfo).getroot().findtext('thumb')

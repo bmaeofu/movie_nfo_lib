@@ -555,29 +555,39 @@ def load_and_populate_nfo_from_template(
     runtime = tmdb_detail.get('runtime')
     if runtime:
         set_tag_text(root, 'runtime', str(runtime), prefer_at_end=False)
-    # Artwork: TMDb zuerst, OMDb-Poster als Fallback (nur erreichbare URLs).
+    # Artwork: TMDb zuerst, OMDb-Poster als Fallback — jede URL wird vor dem
+    # Schreiben geprüft; nicht erreichbare URLs werden verworfen.
     poster_path = (tmdb_detail.get('poster_path') or '').strip()
-    poster_url = _validated_omdb_poster_url(tmdb_detail.get('omdb_poster_url'))
+    poster_candidate = (
+        f'https://image.tmdb.org/t/p/original{poster_path}'
+        if poster_path
+        else (tmdb_detail.get('omdb_poster_url') or '').strip()
+    )
+    poster_url = _checked_artwork_url(poster_candidate)
+    poster_preview = (
+        f'https://image.tmdb.org/t/p/w500{poster_path}'
+        if poster_path and poster_url
+        else poster_url
+    )
     thumb_elem = root.find('thumb')
-    if poster_path or poster_url:
+    if poster_url:
         if thumb_elem is None:
             thumb_elem = ET.Element('thumb')
             root.insert(find_insert_index_by_template(root, 'thumb') or 0, thumb_elem)
-        if poster_path:
-            thumb_elem.set('aspect', 'poster')
-            thumb_elem.set('preview', f'https://image.tmdb.org/t/p/w500{poster_path}')
-            thumb_elem.text = f'https://image.tmdb.org/t/p/original{poster_path}'
-        else:
-            thumb_elem.set('aspect', 'poster')
-            thumb_elem.set('preview', poster_url)
-            thumb_elem.text = poster_url
+        thumb_elem.set('aspect', 'poster')
+        thumb_elem.set('preview', poster_preview)
+        thumb_elem.text = poster_url
     elif thumb_elem is not None:
         thumb_elem.attrib.clear()
         thumb_elem.text = None
 
     backdrop_path = (tmdb_detail.get('backdrop_path') or '').strip()
+    backdrop_candidate = (
+        f'https://image.tmdb.org/t/p/original{backdrop_path}' if backdrop_path else ''
+    )
+    backdrop_url = _checked_artwork_url(backdrop_candidate)
     fanart_elem = root.find('fanart')
-    if backdrop_path:
+    if backdrop_url:
         if fanart_elem is None:
             fanart_elem = ET.Element('fanart')
             root.insert(find_insert_index_by_template(root, 'fanart') or len(root), fanart_elem)
@@ -585,7 +595,7 @@ def load_and_populate_nfo_from_template(
         if fanart_thumb is None:
             fanart_thumb = ET.SubElement(fanart_elem, 'thumb')
         fanart_thumb.set('preview', f'https://image.tmdb.org/t/p/w780{backdrop_path}')
-        fanart_thumb.text = f'https://image.tmdb.org/t/p/original{backdrop_path}'
+        fanart_thumb.text = backdrop_url
     elif fanart_elem is not None:
         fanart_elem.clear()
 
@@ -712,38 +722,44 @@ def update_missing_artwork_in_nfo(nfo_path: str, tmdb_detail: dict[str, Any]) ->
 
     changed = _remove_legacy_movie_thumbs(root)
     poster_path = (tmdb_detail.get('poster_path') or '').strip()
-    poster_url = _validated_omdb_poster_url(tmdb_detail.get('omdb_poster_url'))
+    poster_candidate = (
+        f'https://image.tmdb.org/t/p/original{poster_path}'
+        if poster_path
+        else (tmdb_detail.get('omdb_poster_url') or '').strip()
+    )
+    poster_url = _checked_artwork_url(poster_candidate)
     thumb = root.find('thumb')
     poster_present = bool(
         thumb is not None
         and thumb.get('aspect') == 'poster'
         and (thumb.text or '').strip()
     )
-    if (poster_path or poster_url) and not poster_present:
+    if poster_url and not poster_present:
         if thumb is None:
             thumb = ET.Element('thumb')
             root.insert(find_insert_index_by_template(root, 'thumb') or 0, thumb)
-        if poster_path:
-            thumb.set('aspect', 'poster')
-            thumb.set('preview', f'https://image.tmdb.org/t/p/w500{poster_path}')
-            thumb.text = f'https://image.tmdb.org/t/p/original{poster_path}'
-        else:
-            thumb.set('aspect', 'poster')
-            thumb.set('preview', poster_url)
-            thumb.text = poster_url
+        thumb.set('aspect', 'poster')
+        thumb.set(
+            'preview',
+            f'https://image.tmdb.org/t/p/w500{poster_path}' if poster_path else poster_url,
+        )
+        thumb.text = poster_url
         changed = True
 
     backdrop_path = (tmdb_detail.get('backdrop_path') or '').strip()
+    backdrop_url = _checked_artwork_url(
+        f'https://image.tmdb.org/t/p/original{backdrop_path}' if backdrop_path else ''
+    )
     fanart = root.find('fanart')
     fanart_thumb = fanart.find('thumb') if fanart is not None else None
-    if backdrop_path and (fanart_thumb is None or not (fanart_thumb.text or '').strip()):
+    if backdrop_url and (fanart_thumb is None or not (fanart_thumb.text or '').strip()):
         if fanart is None:
             fanart = ET.Element('fanart')
             root.insert(find_insert_index_by_template(root, 'fanart') or len(root), fanart)
         if fanart_thumb is None:
             fanart_thumb = ET.SubElement(fanart, 'thumb')
         fanart_thumb.set('preview', f'https://image.tmdb.org/t/p/w780{backdrop_path}')
-        fanart_thumb.text = f'https://image.tmdb.org/t/p/original{backdrop_path}'
+        fanart_thumb.text = backdrop_url
         changed = True
 
     if changed:
@@ -780,13 +796,15 @@ def _remove_legacy_movie_thumbs(root: ET.Element, changes: list | None = None) -
                 changes.append((item.get('aspect') or 'thumb', url, 'entfernt'))
     return changed
 
-def _artwork_url_is_valid(url: str | None) -> bool:
-    if not url:
+def _url_returns_image(url: str | None) -> bool:
+    """HTTP-Prüfung: URL liefert tatsächlich ein Bild.
+
+    Prüft ohne Host-Vertrauen — auch `image.tmdb.org` wird angefragt. Veraltete
+    Hosts werden ohne Anfrage verworfen.
+    """
+    lowered = (url or '').lower()
+    if not lowered:
         return False
-    lowered = url.lower()
-    # TMDb-URLs stammen direkt aus der API und gelten als verlässlich.
-    if "image.tmdb.org/" in lowered:
-        return True
     if any(host in lowered for host in LEGACY_ARTWORK_HOSTS):
         return False
     try:
@@ -798,21 +816,32 @@ def _artwork_url_is_valid(url: str | None) -> bool:
         return False
 
 
+def _checked_artwork_url(url: str | None) -> str:
+    """URL für das Schreiben in die NFO — nur wenn sie erreichbar ist, sonst ''.
+
+    Jede Artwork-URL (TMDb wie OMDb) wird vor dem Schreiben geprüft; was kein
+    Bild liefert, wird verworfen statt in die NFO geschrieben.
+    """
+    candidate = (url or '').strip()
+    if candidate and _url_returns_image(candidate):
+        return candidate
+    return ''
+
+
+def _artwork_url_is_valid(url: str | None) -> bool:
+    if not url:
+        return False
+    lowered = url.lower()
+    # Bei der Bestandsprüfung gelten TMDb-URLs als verlässlich: sie wurden beim
+    # Schreiben bereits geprüft, eine HTTP-Anfrage pro NFO wäre unverhältnismäßig.
+    if "image.tmdb.org/" in lowered:
+        return True
+    return _url_returns_image(url)
+
+
 def artwork_url_is_valid(url: str | None) -> bool:
     """Öffentliche Prüfung: URL erreichbar und liefert ein Bild."""
     return _artwork_url_is_valid(url)
-
-
-def _validated_omdb_poster_url(url: str | None) -> str:
-    """OMDb-Poster-URL nur zurückgeben, wenn sie erreichbar ist, sonst ''.
-
-    OMDb liefert für viele alte Filme veraltete `m.media-amazon.com`-URLs, die
-    mit HTTP 404 antworten. Solche URLs dürfen nicht als Poster in die NFO.
-    """
-    candidate = (url or '').strip()
-    if candidate and _artwork_url_is_valid(candidate):
-        return candidate
-    return ''
 
 
 def _movie_artwork_urls(root: ET.Element) -> list[str]:
@@ -902,10 +931,11 @@ def validate_movie_artwork_root(
         replacement = ''
         preview = ''
         if tmdb_path:
-            replacement = f'https://image.tmdb.org/t/p/original{tmdb_path}'
-            preview = f'https://image.tmdb.org/t/p/w500{tmdb_path}'
+            replacement = _checked_artwork_url(f'https://image.tmdb.org/t/p/original{tmdb_path}')
+            if replacement:
+                preview = f'https://image.tmdb.org/t/p/w500{tmdb_path}'
         else:
-            omdb_candidate = _validated_omdb_poster_url(omdb_poster_url)
+            omdb_candidate = _checked_artwork_url(omdb_poster_url)
             if omdb_candidate:
                 replacement = preview = omdb_candidate
         target = posters[0] if posters else None
@@ -935,17 +965,20 @@ def validate_movie_artwork_root(
     fan_thumbs = fanart.findall('thumb') if fanart is not None else []
     if not any(_artwork_url_is_valid((item.text or '').strip()) for item in fan_thumbs):
         backdrop = (tmdb_detail.get('backdrop_path') or '').strip()
-        if backdrop:
+        backdrop_url = _checked_artwork_url(
+            f'https://image.tmdb.org/t/p/original{backdrop}' if backdrop else ''
+        )
+        if backdrop_url:
             if fanart is None:
                 fanart = ET.Element('fanart')
                 root.insert(find_insert_index_by_template(root, 'fanart') or len(root), fanart)
             target = fan_thumbs[0] if fan_thumbs else ET.SubElement(fanart, 'thumb')
             old_fanart = (target.text or '').strip()
             target.set('preview', f'https://image.tmdb.org/t/p/w780{backdrop}')
-            target.text = f'https://image.tmdb.org/t/p/original{backdrop}'
+            target.text = backdrop_url
             changed = True
             if changes is not None:
-                changes.append(('fanart', old_fanart or '-', f'https://image.tmdb.org/t/p/original{backdrop}'))
+                changes.append(('fanart', old_fanart or '-', backdrop_url))
         else:
             for item in fan_thumbs:
                 removed_url = (item.text or '').strip()
