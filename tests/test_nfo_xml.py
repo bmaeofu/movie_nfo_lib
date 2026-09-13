@@ -240,3 +240,62 @@ def test_artwork_update_removes_invalid_entry_without_source(tmp_path) -> None:
     assert changed is True
     root = ET.parse(nfo).getroot()
     assert root.find('thumb') is None
+
+
+def test_movie_artwork_issues_flags_old_tmdb_cloudfront_host() -> None:
+    import xml.etree.ElementTree as ET
+    from movie_metadata.nfo_xml import movie_artwork_issues
+
+    root = ET.fromstring(
+        '<movie>'
+        '<thumb aspect="poster" preview="http://d3gtl9l2a4fn1j.cloudfront.net/t/p/w500/a.jpg">'
+        'http://d3gtl9l2a4fn1j.cloudfront.net/t/p/original/a.jpg</thumb>'
+        '<fanart><thumb>http://d3gtl9l2a4fn1j.cloudfront.net/t/p/original/b.jpg</thumb></fanart>'
+        '</movie>'
+    )
+
+    issues = movie_artwork_issues(root)
+    assert 'poster_dead' in issues
+    assert 'fanart_dead' in issues
+    assert 'legacy_artwork' in issues
+
+
+def test_movie_artwork_issues_empty_for_reachable_tmdb_artwork() -> None:
+    import xml.etree.ElementTree as ET
+    from movie_metadata.nfo_xml import movie_artwork_issues
+
+    root = ET.fromstring(
+        '<movie>'
+        '<thumb aspect="poster">https://image.tmdb.org/t/p/original/p.jpg</thumb>'
+        '<fanart><thumb>https://image.tmdb.org/t/p/original/f.jpg</thumb></fanart>'
+        '</movie>'
+    )
+
+    assert movie_artwork_issues(root) == []
+
+
+def test_artwork_update_replaces_old_tmdb_cloudfront_poster(tmp_path) -> None:
+    from movie_metadata.nfo_xml import validate_and_update_movie_artwork
+
+    nfo = tmp_path / "cloudfront.nfo"
+    nfo.write_text(
+        '<movie>'
+        '<thumb aspect="poster">'
+        'http://d3gtl9l2a4fn1j.cloudfront.net/t/p/original/old.jpg</thumb>'
+        '<fanart>'
+        '<thumb>http://d3gtl9l2a4fn1j.cloudfront.net/t/p/original/b1.jpg</thumb>'
+        '<thumb>http://d3gtl9l2a4fn1j.cloudfront.net/t/p/original/b2.jpg</thumb>'
+        '</fanart>'
+        '</movie>',
+        encoding='utf-8',
+    )
+
+    assert validate_and_update_movie_artwork(
+        str(nfo), {"poster_path": "/new.jpg", "backdrop_path": "/back.jpg"}
+    ) is True
+
+    root = ET.parse(nfo).getroot()
+    assert root.findtext('thumb') == "https://image.tmdb.org/t/p/original/new.jpg"
+    fan_thumbs = root.find('fanart').findall('thumb')
+    assert len(fan_thumbs) == 1
+    assert fan_thumbs[0].text == "https://image.tmdb.org/t/p/original/back.jpg"

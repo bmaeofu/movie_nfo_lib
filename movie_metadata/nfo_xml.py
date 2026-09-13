@@ -751,7 +751,13 @@ def update_missing_artwork_in_nfo(nfo_path: str, tmdb_detail: dict[str, Any]) ->
     return changed
 
 #: Veraltete Artwork-Hosts, die nicht mehr geladen werden können.
-_LEGACY_ARTWORK_HOSTS = ("imgobject.com", "ia.media-imdb.com", "media-imdb.com")
+#: `d3gtl9l2a4fn1j.cloudfront.net` ist der alte TMDb-CDN (vor `image.tmdb.org`).
+LEGACY_ARTWORK_HOSTS: tuple[str, ...] = (
+    "imgobject.com",
+    "ia.media-imdb.com",
+    "media-imdb.com",
+    "d3gtl9l2a4fn1j.cloudfront.net",
+)
 
 
 def _movie_poster_thumbs(root: ET.Element) -> list[ET.Element]:
@@ -767,7 +773,7 @@ def _remove_legacy_movie_thumbs(root: ET.Element, changes: list | None = None) -
     changed = False
     for item in root.findall('thumb'):
         url = (item.text or '').strip()
-        if any(host in url.lower() for host in _LEGACY_ARTWORK_HOSTS):
+        if any(host in url.lower() for host in LEGACY_ARTWORK_HOSTS):
             root.remove(item)
             changed = True
             if changes is not None:
@@ -781,9 +787,7 @@ def _artwork_url_is_valid(url: str | None) -> bool:
     # TMDb-URLs stammen direkt aus der API und gelten als verlässlich.
     if "image.tmdb.org/" in lowered:
         return True
-    if any(host in lowered for host in (
-        "imgobject.com", "ia.media-imdb.com", "media-imdb.com",
-    )):
+    if any(host in lowered for host in LEGACY_ARTWORK_HOSTS):
         return False
     try:
         response = requests.get(url, stream=True, timeout=10)
@@ -797,6 +801,46 @@ def _artwork_url_is_valid(url: str | None) -> bool:
 def artwork_url_is_valid(url: str | None) -> bool:
     """Öffentliche Prüfung: URL erreichbar und liefert ein Bild."""
     return _artwork_url_is_valid(url)
+
+
+def _movie_artwork_urls(root: ET.Element) -> list[str]:
+    """Alle URL-Texte von Film-Thumbs (direkt + `fanart/thumb`), Actor-Thumbs ausgenommen."""
+    urls = [(item.text or '').strip() for item in root.findall('thumb')]
+    fanart = root.find('fanart')
+    if fanart is not None:
+        urls.extend((item.text or '').strip() for item in fanart.findall('thumb'))
+    return urls
+
+
+def movie_artwork_issues(root: ET.Element) -> list[str]:
+    """Probleme des Film-Artworks als Liste.
+
+    Mögliche Einträge: ``poster_missing``, ``poster_dead``, ``fanart_missing``,
+    ``fanart_dead``, ``legacy_artwork``. Leere Liste = Poster und Fanart sind
+    vorhanden und erreichbar.
+    """
+    issues: list[str] = []
+
+    posters = _movie_poster_thumbs(root)
+    if not posters:
+        issues.append('poster_missing')
+    elif not any(_artwork_url_is_valid((item.text or '').strip()) for item in posters):
+        issues.append('poster_dead')
+
+    fanart = root.find('fanart')
+    fan_thumbs = fanart.findall('thumb') if fanart is not None else []
+    if not fan_thumbs:
+        issues.append('fanart_missing')
+    elif not any(_artwork_url_is_valid((item.text or '').strip()) for item in fan_thumbs):
+        issues.append('fanart_dead')
+
+    if any(
+        any(host in url.lower() for host in LEGACY_ARTWORK_HOSTS)
+        for url in _movie_artwork_urls(root)
+    ):
+        issues.append('legacy_artwork')
+
+    return issues
 
 
 def validate_and_update_movie_artwork(
@@ -895,6 +939,18 @@ def validate_movie_artwork_root(
                 changed = True
                 if changes is not None:
                     changes.append(('fanart', removed_url, 'entfernt'))
+
+    # Verbleibende nicht erreichbare Fanart-Thumbs entfernen (z. B. toter Zweit-Eintrag).
+    fanart = root.find('fanart')
+    if fanart is not None:
+        for item in list(fanart.findall('thumb')):
+            if _artwork_url_is_valid((item.text or '').strip()):
+                continue
+            removed_url = (item.text or '').strip()
+            fanart.remove(item)
+            changed = True
+            if changes is not None:
+                changes.append(('fanart', removed_url, 'entfernt'))
 
     if _remove_legacy_movie_thumbs(root, changes):
         changed = True
