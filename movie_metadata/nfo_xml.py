@@ -555,9 +555,9 @@ def load_and_populate_nfo_from_template(
     runtime = tmdb_detail.get('runtime')
     if runtime:
         set_tag_text(root, 'runtime', str(runtime), prefer_at_end=False)
-    # Artwork: TMDb zuerst, OMDb-Poster als Fallback.
+    # Artwork: TMDb zuerst, OMDb-Poster als Fallback (nur erreichbare URLs).
     poster_path = (tmdb_detail.get('poster_path') or '').strip()
-    poster_url = (tmdb_detail.get('omdb_poster_url') or '').strip()
+    poster_url = _validated_omdb_poster_url(tmdb_detail.get('omdb_poster_url'))
     thumb_elem = root.find('thumb')
     if poster_path or poster_url:
         if thumb_elem is None:
@@ -712,7 +712,7 @@ def update_missing_artwork_in_nfo(nfo_path: str, tmdb_detail: dict[str, Any]) ->
 
     changed = _remove_legacy_movie_thumbs(root)
     poster_path = (tmdb_detail.get('poster_path') or '').strip()
-    poster_url = (tmdb_detail.get('omdb_poster_url') or '').strip()
+    poster_url = _validated_omdb_poster_url(tmdb_detail.get('omdb_poster_url'))
     thumb = root.find('thumb')
     poster_present = bool(
         thumb is not None
@@ -801,6 +801,18 @@ def _artwork_url_is_valid(url: str | None) -> bool:
 def artwork_url_is_valid(url: str | None) -> bool:
     """Öffentliche Prüfung: URL erreichbar und liefert ein Bild."""
     return _artwork_url_is_valid(url)
+
+
+def _validated_omdb_poster_url(url: str | None) -> str:
+    """OMDb-Poster-URL nur zurückgeben, wenn sie erreichbar ist, sonst ''.
+
+    OMDb liefert für viele alte Filme veraltete `m.media-amazon.com`-URLs, die
+    mit HTTP 404 antworten. Solche URLs dürfen nicht als Poster in die NFO.
+    """
+    candidate = (url or '').strip()
+    if candidate and _artwork_url_is_valid(candidate):
+        return candidate
+    return ''
 
 
 def _movie_artwork_urls(root: ET.Element) -> list[str]:
@@ -892,8 +904,10 @@ def validate_movie_artwork_root(
         if tmdb_path:
             replacement = f'https://image.tmdb.org/t/p/original{tmdb_path}'
             preview = f'https://image.tmdb.org/t/p/w500{tmdb_path}'
-        elif omdb_poster_url and _artwork_url_is_valid(omdb_poster_url):
-            replacement = preview = omdb_poster_url
+        else:
+            omdb_candidate = _validated_omdb_poster_url(omdb_poster_url)
+            if omdb_candidate:
+                replacement = preview = omdb_candidate
         target = posters[0] if posters else None
         old_poster = (target.text or '').strip() if target is not None else ''
         if replacement:

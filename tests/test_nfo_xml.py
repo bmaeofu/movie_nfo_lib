@@ -299,3 +299,44 @@ def test_artwork_update_replaces_old_tmdb_cloudfront_poster(tmp_path) -> None:
     fan_thumbs = root.find('fanart').findall('thumb')
     assert len(fan_thumbs) == 1
     assert fan_thumbs[0].text == "https://image.tmdb.org/t/p/original/back.jpg"
+
+
+DEAD_AMAZON_POSTER = (
+    'https://m.media-amazon.com/images/M/MV5BYWY0MjdkMTAtZGIyMy00MGFmLWJjMTMt'
+    'MTIyYjRmMDNjNjlhXkEyXkFqcGdeQXVyMDM1MzIyMQ@@._V1_SX300.jpg'
+)
+
+
+def test_template_population_rejects_unreachable_omdb_poster(tmp_path, monkeypatch) -> None:
+    from movie_metadata import nfo_xml
+
+    monkeypatch.setattr(nfo_xml, "_artwork_url_is_valid", lambda _url: False)
+    template = tmp_path / 'template.nfo'
+    template.write_text(
+        '<movie><thumb>alt</thumb><fanart><thumb>alt</thumb></fanart></movie>',
+        encoding='utf-8',
+    )
+
+    root = load_and_populate_nfo_from_template(
+        {'title': 'Die Konferenz', 'omdb_poster_url': DEAD_AMAZON_POSTER},
+        template_path=template,
+    )
+
+    assert root is not None
+    assert not root.findtext('thumb')
+    assert not root.findtext('fanart/thumb')
+
+
+def test_artwork_update_rejects_unreachable_omdb_poster(tmp_path, monkeypatch) -> None:
+    from movie_metadata import nfo_xml
+    from movie_metadata.nfo_xml import update_missing_artwork_in_nfo
+
+    monkeypatch.setattr(nfo_xml, "_artwork_url_is_valid", lambda _url: False)
+    nfo = tmp_path / "dead_omdb.nfo"
+    nfo.write_text('<movie><fanart /></movie>', encoding='utf-8')
+
+    changed = update_missing_artwork_in_nfo(str(nfo), {'omdb_poster_url': DEAD_AMAZON_POSTER})
+
+    assert changed is False
+    root = ET.parse(nfo).getroot()
+    assert not root.findtext('thumb')
