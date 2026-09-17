@@ -1369,19 +1369,29 @@ def _extract_description_from_log_lines(
 # ---------------------------------------------------------------------------
 
 def has_recording_metadata(txt_meta: dict | None) -> bool:
-    """True, wenn `.txt`/`.log` verwertbare Metadaten liefern.
+    """True, wenn `.txt`/`.log` eine Vergleichsbasis für die Score-Bewertung liefern.
+
+    Geprüft werden nur Felder, die `compare_nfo_with_external()` tatsächlich
+    auswertet: Jahr, Laufzeit, Plot, Länder und die Metazeilen (`Info=`/
+    Description-Metazeile). Ein Dateiname allein reicht für keinen dieser Punkte.
+
+    Bewusst **nicht** gezählt:
+    - `channel` (z. B. `ServusTV HD Deutschland (AC3)`) — trägt nichts zur
+      Bewertung bei, ist aber in Recorder-/Encoder-Logs fast immer gesetzt.
+    - `title` — die Titelähnlichkeit allein erreicht die Annahmeschwelle nie
+      (gemessen: nfo_score=3.5 bei threshold=12.0).
+    - `genre` — wird von keinem Aufrufer ausgewertet (nur vom Extraktor
+      geschrieben); der Non-Movie-Filter arbeitet mit `info_line` /
+      `description_meta_line`.
 
     False bedeutet: es stehen nur Dateiname (Titel, ggf. Originaltitel in
-    Klammern und Jahr) zur Verfügung — dann hat eine Score-Bewertung gegen die
-    Aufnahmedaten keine Vergleichsbasis.
+    Klammern) und Jahr zur Verfügung; dann greift der Nur-Dateiname-Modus
+    (siehe AGENTS.md §5.1) statt einer Bewertung ohne Vergleichsbasis.
     """
     if not txt_meta:
         return False
-    for key in (
-        "title", "year", "duration", "genre", "channel",
-        "info_line", "description", "description_meta_line",
-        "bracketed_text_from_infoline", "countries", "country",
-    ):
+    for key in ("year", "duration", "description", "countries", "country",
+                "info_line", "description_meta_line"):
         value = txt_meta.get(key)
         if isinstance(value, (list, tuple, set)):
             if any(entry for entry in value):

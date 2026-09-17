@@ -445,13 +445,19 @@ def test_year_from_filename_variants() -> None:
     assert year_from_filename("Ohne Jahr.mkv") is None
 
 
-def test_has_recording_metadata_detects_missing_txt() -> None:
+def test_has_recording_metadata_requires_scoreable_fields() -> None:
     from movie_metadata.metadata import has_recording_metadata
 
     assert has_recording_metadata(None) is False
     assert has_recording_metadata({}) is False
     assert has_recording_metadata({"title": None, "description": "", "countries": []}) is False
-    assert has_recording_metadata({"title": "Dogma"}) is True
+    # Nicht als Vergleichsbasis gewertet:
+    assert has_recording_metadata({"title": "Dogma"}) is False
+    assert has_recording_metadata({"channel": "ServusTV HD Deutschland (AC3)"}) is False
+    assert has_recording_metadata({"genre": "Spielfilm"}) is False
+    # Vergleichsbasis vorhanden:
     assert has_recording_metadata({"description": "Plot"}) is True
     assert has_recording_metadata({"countries": ["USA"]}) is True
     assert has_recording_metadata({"year": 1999}) is True
+    assert has_recording_metadata({"duration": 112}) is True
+    assert has_recording_metadata({"info_line": "Spielfilm USA 1999"}) is True

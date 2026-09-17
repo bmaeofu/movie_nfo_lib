@@ -88,9 +88,19 @@ Liegen keine verwertbaren Aufnahme-Metadaten vor, wird die Score-Bewertung
 gar keinen Treffer.
 
 - **Erkennung:** `metadata.has_recording_metadata(txt_meta)` → `False` (kein
-  `.txt`/`.log` oder nur leere Felder). Jahr aus dem Dateinamen:
+  `.txt`/`.log` oder keine verwertbaren Felder). Jahr aus dem Dateinamen:
   `text_utils.year_from_filename()` (Klammerjahr zuerst, sonst letztes
   Jahres-Vorkommen im Rumpf).
+  Als Vergleichsbasis zählen **nur** die Felder, die
+  `compare_nfo_with_external()` auswertet: `year`, `duration`, `description`,
+  `countries`/`country`, `info_line`, `description_meta_line`.
+  **Nicht** gezählt werden `channel` (in Recorder-/Encoder-Logs fast immer
+  gesetzt, trägt nichts zur Bewertung bei — Praxisbeispiel `Dont Look Up (2021)`
+  mit avior-go-Log: nur `channel=ServusTV HD Deutschland (AC3)`, daher früher
+  fälschlich Score-Pfad → `nfo_score=3.5 < 12` → kein Treffer), `title`
+  (Titelähnlichkeit allein erreicht die Schwelle nie) und `genre` (wird von
+  keinem Aufrufer ausgewertet — nur vom Extraktor geschrieben; der Non-Movie-
+  Filter nutzt `info_line`/`description_meta_line`).
 - **Ablauf** in `find_matching_candidate_single_query(..., filename_only=True)`:
   1. EIN no-year Query über alle Suchtitel (unverändert).
   2. Das Jahr filtert: Kandidaten in `Jahr ± cfg.max_year_offset`. Liegt keiner
