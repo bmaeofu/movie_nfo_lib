@@ -1368,6 +1368,29 @@ def _extract_description_from_log_lines(
 # High-level .txt metadata extractor (primary entry point)
 # ---------------------------------------------------------------------------
 
+def has_recording_metadata(txt_meta: dict | None) -> bool:
+    """True, wenn `.txt`/`.log` verwertbare Metadaten liefern.
+
+    False bedeutet: es stehen nur Dateiname (Titel, ggf. Originaltitel in
+    Klammern und Jahr) zur Verfügung — dann hat eine Score-Bewertung gegen die
+    Aufnahmedaten keine Vergleichsbasis.
+    """
+    if not txt_meta:
+        return False
+    for key in (
+        "title", "year", "duration", "genre", "channel",
+        "info_line", "description", "description_meta_line",
+        "bracketed_text_from_infoline", "countries", "country",
+    ):
+        value = txt_meta.get(key)
+        if isinstance(value, (list, tuple, set)):
+            if any(entry for entry in value):
+                return True
+        elif value:
+            return True
+    return False
+
+
 def extract_txt_metadata(base_path: str) -> dict[str, str | None | list[str]] | None:
     """Extract metadata from the associated .txt file (EPG data).
 

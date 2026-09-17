@@ -885,6 +885,7 @@ def find_matching_candidate_single_query(
     base_path,
     txt_duration: int | None = None,
     cfg: RunConfig | None = None,
+    filename_only: bool = False,
 ):
     """NEUE Standard-Suche: EIN no-year Query über alle Titel, lokale Jahr-Filterung.
 
@@ -892,6 +893,11 @@ def find_matching_candidate_single_query(
     filtert lokal anhand der echten release_date (txt_year ± max_year_offset).
     Optional (cfg.yearless_fallback) folgt der Jahr-lose Title-Contains-Fallback auf
     denselben bereits geladenen Kandidaten.
+
+    `filename_only=True` (keine `.txt`/`.log`-Metadaten): Die Score-Bewertung wird
+    übersprungen, weil ihr die Vergleichsbasis fehlt. Stattdessen gewinnt der
+    nächstliegende TMDb-Treffer — Jahr als Filter, Titelähnlichkeit als Kriterium,
+    bei Gleichstand die TMDb-Reihenfolge.
     """
     cfg = cfg or RunConfig()
     offset = cfg.max_year_offset
@@ -1013,6 +1019,41 @@ def find_matching_candidate_single_query(
                 f"    -> Fallback: gezielte TMDb-Jahressuche für {txt_year}, "
                 f"{len(candidates_to_score)} Kandidaten im Jahresfenster"
             )
+
+    # 3) Nur-Dateiname-Modus: Score hat keine Vergleichsbasis (kein .txt/.log)
+    # → nächstliegenden TMDb-Treffer nehmen: Jahr filtert, Titel entscheidet.
+    if filename_only:
+        pool = all_candidates
+        if txt_year_int is not None:
+            in_year = [
+                c for c in all_candidates
+                if _release_year(c) is not None
+                and abs(_release_year(c) - txt_year_int) <= offset
+            ]
+            if in_year:
+                pool = in_year
+            else:
+                _emit(
+                    f"      HINWEIS: kein Kandidat in {txt_year_int}±{offset} "
+                    "→ nächstliegender Titel aus allen Treffern"
+                )
+        best_c, best_sim, best_release = None, -1.0, None
+        for c in pool:
+            sim = _title_similarity(c)
+            if sim > best_sim:
+                best_c, best_sim, best_release = c, sim, _release_year(c)
+        if best_c is None:
+            _emit("    -> keine Kandidaten")
+            return None, None
+        chosen_title = (best_c.get("title") or best_c.get("original_title") or "?").strip()
+        _emit(
+            f"SINGLE-QUERY: nur Dateiname (keine .txt/.log-Metadaten) -> Score übersprungen; "
+            f"nächster TMDb-Treffer: '{chosen_title}' (id={best_c.get('id')}, "
+            f"{best_release or '?'}) [Titelähnlichkeit {best_sim:.2f}]"
+        )
+        if txt_year_int is not None and best_release != txt_year_int:
+            _emit(f"      HINWEIS: Jahr {best_release} weicht von {txt_year_int} ab")
+        return best_c, best_sim
 
     # 3) Score + akzeptieren
     scoring_cfg = replace(cfg, write_plot_comparison_data=False, print_score=False)

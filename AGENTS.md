@@ -72,13 +72,44 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
 - `evaluated_candidates` (in der Kandidaten-Suche): cached bereits bewertete TMDb-IDs über Jahr-Fallback-Iterationen. NIE eine bereits bewertete Kandidaten-ID neu abrufen/bewerten.
 
 ## 5. Relaxed-Fallback-Pfad (candidates.py)
-
 Wenn das primäre Filter alle Kandidaten entfernt (oft durch geringe mehrsprachige Titel-Ähnlichkeit):
 1. Rohe TMDb-Ergebnisse ohne Titel-Ähnlichkeits-Filter neu bewerten.
 2. TMDb-Plot je Kandidat gegen die lokale `.txt`-Description via `smart_compare_cached()`.
 3. `plot_llm_threshold = 0.75`; nur Kandidaten darüber gehen in die volle Bewertung via `compare_nfo_with_external()`.
 4. Log-Zeilen mit lesbarem Titel (nicht nur numerischer TMDb-ID).
 5. Titel-Enthält-Fallback nach erfolglosen Jahres-Offsets; Akzeptanzschwelle `low_score_threshold`.
+
+### 5.1 Nur-Dateiname-Modus (keine `.txt`/`.log`-Metadaten) — MUSS erhalten bleiben
+
+Liegen keine verwertbaren Aufnahme-Metadaten vor, wird die Score-Bewertung
+übersprungen; es gewinnt der nächstliegende TMDb-Treffer. Ohne Vergleichsdaten
+(Jahr, Laufzeit, Schauspieler, Plot) wäre der Score bedeutungslos und lieferte
+gar keinen Treffer.
+
+- **Erkennung:** `metadata.has_recording_metadata(txt_meta)` → `False` (kein
+  `.txt`/`.log` oder nur leere Felder). Jahr aus dem Dateinamen:
+  `text_utils.year_from_filename()` (Klammerjahr zuerst, sonst letztes
+  Jahres-Vorkommen im Rumpf).
+- **Ablauf** in `find_matching_candidate_single_query(..., filename_only=True)`:
+  1. EIN no-year Query über alle Suchtitel (unverändert).
+  2. Das Jahr filtert: Kandidaten in `Jahr ± cfg.max_year_offset`. Liegt keiner
+     im Fenster, werden alle Treffer betrachtet (Hinweis im Log).
+  3. Kriterium ist die Titelähnlichkeit (`similarity` über `title` **und**
+     `original_title`, gegen alle Suchtitel); bei Gleichstand gewinnt die
+     TMDb-Reihenfolge.
+  4. `fetch_tmdb_bundle()`/`compare_nfo_with_external()` werden **nicht**
+     aufgerufen — es gibt nichts zu bewerten.
+- **Log:** `SINGLE-QUERY: nur Dateiname (keine .txt/.log-Metadaten) -> Score
+  übersprungen; nächster TMDb-Treffer: '<Titel>' (id=…, <Jahr>)
+  [Titelähnlichkeit x.xx]`.
+- `low_score_threshold` gilt in diesem Modus **nicht**.
+- **Tests:** `tests/test_candidates_filename_only.py` (Jahresfenster,
+  Originaltitel in Klammern, Fallback außerhalb des Fensters, Gleichstand,
+  Score-Pfad bleibt ohne `filename_only` unverändert).
+
+NIE über die Score-Schwelle „reparieren", keine harte Titelähnlichkeits-Schwelle
+nachrüsten und den Zweig nicht entfernen: Der Modus ist der einzige Weg, aus
+einem reinen Dateinamen eine NFO zu erzeugen.
 
 ## 6. XML-Persistenz (movie_metadata/nfo_xml.py)
 

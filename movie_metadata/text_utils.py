@@ -126,3 +126,30 @@ def add_title_candidate_variants(candidates: list[str], raw_title: str | None) -
     add_title_candidate(candidates, ascii_title)
     _add_split_parts(candidates, transliterated)
     _add_split_parts(candidates, ascii_title)
+
+#: Jahres-Erkennung im Dateinamen (1888 = frühester Film, +2 Jahre Puffer für Ankündigungen).
+_YEAR_IN_NAME_RE = re.compile(r"(?<!\d)(1[89]\d{2}|20\d{2})(?!\d)")
+
+
+def year_from_filename(name: str) -> int | None:
+    """Liest ein Produktionsjahr aus einem Dateinamen.
+
+    Bevorzugt ein Klammer-Jahr (`Dogma (1999).mkv`), sonst das letzte
+    Jahres-Vorkommen im Rumpf (`Film 1967.mkv`). Klammer-Inhalte, die kein
+    plausibles Jahr sind (z. B. Originaltitel `(Mùi du du xanh)`), werden
+    ignoriert.
+    """
+    stem = re.split(r"[\\/]", name or "")[-1]
+    stem = os.path.splitext(stem)[0]
+
+    for value in reversed(re.findall(r"\((\d{4})\)", stem)):
+        year = int(value)
+        if 1888 <= year <= 2100:
+            return year
+
+    matches = _YEAR_IN_NAME_RE.findall(stem)
+    if matches:
+        year = int(matches[-1])
+        if 1888 <= year <= 2100:
+            return year
+    return None

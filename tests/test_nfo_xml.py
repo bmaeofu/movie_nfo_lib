@@ -434,3 +434,24 @@ def test_validator_drops_poster_when_replacement_is_dead(tmp_path, monkeypatch) 
 
     assert changed is True
     assert not ET.parse(nfo).getroot().findtext('thumb')
+
+
+def test_year_from_filename_variants() -> None:
+    from movie_metadata.text_utils import year_from_filename
+
+    assert year_from_filename("Dogma (1999).mkv") == 1999
+    assert year_from_filename("Der Duft der grünen Papaya (Mùi du du xanh) (1993).mkv") == 1993
+    assert year_from_filename("Film 1967.mkv") == 1967
+    assert year_from_filename("Ohne Jahr.mkv") is None
+
+
+def test_has_recording_metadata_detects_missing_txt() -> None:
+    from movie_metadata.metadata import has_recording_metadata
+
+    assert has_recording_metadata(None) is False
+    assert has_recording_metadata({}) is False
+    assert has_recording_metadata({"title": None, "description": "", "countries": []}) is False
+    assert has_recording_metadata({"title": "Dogma"}) is True
+    assert has_recording_metadata({"description": "Plot"}) is True
+    assert has_recording_metadata({"countries": ["USA"]}) is True
+    assert has_recording_metadata({"year": 1999}) is True
