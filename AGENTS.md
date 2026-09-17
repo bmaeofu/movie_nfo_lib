@@ -113,6 +113,11 @@ gar keinen Treffer.
 - **Log:** `SINGLE-QUERY: nur Dateiname (keine .txt/.log-Metadaten) -> Score
   übersprungen; nächster TMDb-Treffer: '<Titel>' (id=…, <Jahr>)
   [Titelähnlichkeit x.xx]`.
+  Welche Kandidaten zur Auswahl standen, steht in der Zeile davor:
+  `-> N Kandidaten innerhalb txt_year±<offset>: '<Titel>' (<Jahr>, id=…), …`
+  (max. 10, danach `… (+N weitere)`) bzw. `-> Auswahl aus N Kandidaten: …` im
+  Nur-Dateiname-Modus. Die Auflistung gehört dazu — ohne sie ist nur die Anzahl
+  sichtbar, nicht die Auswahl (`_describe()` in `candidates.py`).
 - `low_score_threshold` gilt in diesem Modus **nicht**.
 - **Tests:** `tests/test_candidates_filename_only.py` (Jahresfenster,
   Originaltitel in Klammern, Fallback außerhalb des Fensters, Gleichstand,

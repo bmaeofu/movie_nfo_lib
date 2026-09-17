@@ -95,3 +95,43 @@ def test_score_path_unchanged_without_filename_only(monkeypatch):
 
     assert best["id"] == 9
     assert score == pytest.approx(99.0)
+
+
+def test_candidate_listing_shows_accepted_candidates(monkeypatch, capsys):
+    """Im Log muss sichtbar sein, WELCHE Kandidaten im Jahresfenster liegen."""
+    _pool(monkeypatch, [
+        _cand(1, "Dogma", 1999),
+        _cand(2, "Dogma", 2000),
+        _cand(3, "Dogma 2", 2001),
+        _cand(4, "Ganz anderer Film", 1950),
+    ])
+    _forbid_scoring(monkeypatch)
+
+    _match(["Dogma"], 2000)
+
+    out = capsys.readouterr().out
+    assert "3 Kandidaten innerhalb txt_year±2: " in out
+    assert "'Dogma' (1999, id=1)" in out
+    assert "'Dogma' (2000, id=2)" in out
+    assert "'Dogma 2' (2001, id=3)" in out
+    listing = next(line for line in out.splitlines() if "Kandidaten innerhalb txt_year" in line)
+    assert "1950" not in listing
+
+
+def test_filename_only_logs_selection_pool(monkeypatch, capsys):
+    _pool(monkeypatch, [_cand(1, "Dogma", 1999), _cand(2, "Dogma", 2000)])
+    _forbid_scoring(monkeypatch)
+
+    _match(["Dogma"], 1999)
+
+    out = capsys.readouterr().out
+    assert "Auswahl aus 2 Kandidaten: 'Dogma' (1999, id=1), 'Dogma' (2000, id=2)" in out
+
+
+def test_candidate_listing_is_capped(monkeypatch, capsys):
+    _pool(monkeypatch, [_cand(i, "Dogma", 2000) for i in range(1, 15)])
+    _forbid_scoring(monkeypatch)
+
+    _match(["Dogma"], 2000)
+
+    assert "… (+4 weitere)" in capsys.readouterr().out

@@ -923,6 +923,16 @@ def find_matching_candidate_single_query(
             best = max(best, similarity(t, ct), similarity(t, co))
         return best
 
+    def _describe(candidates, limit: int = 10) -> str:
+        """Kandidaten lesbar auflisten: 'Titel' (Jahr, id=…)."""
+        parts = []
+        for c in candidates[:limit]:
+            label = (c.get("title") or c.get("original_title") or "?").strip()
+            parts.append(f"'{label}' ({_release_year(c) or '?'}, id={c.get('id')})")
+        if len(candidates) > limit:
+            parts.append(f"… (+{len(candidates) - limit} weitere)")
+        return ", ".join(parts)
+
     txt_year_int = int(txt_year) if txt_year is not None else None
 
     if txt_year is not None:
@@ -974,7 +984,10 @@ def find_matching_candidate_single_query(
                 f"txt_year±{offset} ohne Title-Sim-Filter"
             )
         else:
-            _emit(f"    -> {len(candidates_to_score)} Kandidaten innerhalb txt_year±{offset}")
+            _emit(
+                f"    -> {len(candidates_to_score)} Kandidaten innerhalb txt_year±{offset}: "
+                f"{_describe(candidates_to_score)}"
+            )
     else:
         candidates_to_score = []
         for c in all_candidates:
@@ -995,7 +1008,10 @@ def find_matching_candidate_single_query(
                 "Jahr- und Title-Sim-Filter"
             )
         else:
-            _emit(f"    -> {len(candidates_to_score)} Kandidaten (kein txt_year)")
+            _emit(
+                f"    -> {len(candidates_to_score)} Kandidaten (kein txt_year): "
+                f"{_describe(candidates_to_score)}"
+            )
     # Wenn die no-year-Suche keinen Kandidaten im Jahresfenster liefert,
     # gezielt mit dem Aufnahmejahr suchen. TMDb rankt seltene Filme sonst
     # unter Umständen außerhalb der ersten Ergebnis-Seite (z. B. Jaffa 2009).
@@ -1017,7 +1033,8 @@ def find_matching_candidate_single_query(
             title_similarity_fallback = True
             _emit(
                 f"    -> Fallback: gezielte TMDb-Jahressuche für {txt_year}, "
-                f"{len(candidates_to_score)} Kandidaten im Jahresfenster"
+                f"{len(candidates_to_score)} Kandidaten im Jahresfenster: "
+                f"{_describe(candidates_to_score)}"
             )
 
     # 3) Nur-Dateiname-Modus: Score hat keine Vergleichsbasis (kein .txt/.log)
@@ -1037,6 +1054,7 @@ def find_matching_candidate_single_query(
                     f"      HINWEIS: kein Kandidat in {txt_year_int}±{offset} "
                     "→ nächstliegender Titel aus allen Treffern"
                 )
+        _emit(f"    -> Auswahl aus {len(pool)} Kandidaten: {_describe(pool)}")
         best_c, best_sim, best_release = None, -1.0, None
         for c in pool:
             sim = _title_similarity(c)
