@@ -668,34 +668,25 @@ def run_llm_with_retries(model, system_prompt, prompt, step=100, max_tokens_cap=
         # If the response was truncated (finish == 'length'), update cfg accordingly
         if finish == "length":
             try:
+                # Wachstum schrittweise um `step`, gedeckelt durch `max_tokens_cap`.
+                # `tokens_used` ist die Gesamtzahl (Prompt + Completion) und taugt
+                # daher NICHT als Basis: bei langen Prompts (NFO + TXT) sprang die
+                # frühere 2/3-Heuristik sofort auf den Cap und der Retry entfiel.
+                schritt = int(step) if int(step) > 0 else 50
+                naechstes = min(int(current) + schritt, int(max_tokens_cap))
                 if cfg is not None:
-                    margin = 50
-                    observed = int(tokens_used or current)
-                    # Use at most two-thirds of observed as basis
-                    base = 2 * observed // 3
-                    diff = base - current
-                    if diff > margin:
-                        suggested = current + diff
-                    else:
-                        suggested = min(current + step, max_tokens_cap)
-                    # coerce to int and ensure we actually increase by at least margin
-                    suggested = int(suggested)
-                    if suggested <= current:
-                        suggested = current + margin
-                    if suggested > max_tokens_cap:
-                        suggested = int(max_tokens_cap)
-                    cfg.max_tokens_deep = int(suggested)
-                    current = int(suggested)
+                    cfg.max_tokens_deep = int(naechstes)
             except Exception:
-                pass
+                naechstes = int(current)
 
-            # If we've reached or exceeded cap, return last truncated result
-            if current >= max_tokens_cap:
+            # Grenze erreicht: die erhöhte Grenze wurde bereits verwendet.
+            if naechstes <= current:
                 return raw, finish, (tokens_used or current)
 
             # use increased tokens and retry
-            print(f"Retrying llm model {model} attempt={attempt+1} with increased max_tokens: {current} (previous finish_reason: {finish}, last_call_elapsed={elapsed_call:.3f}s, last_tokens={last_tokens})")
+            print(f"Retrying llm model {model} attempt={attempt+1} with increased max_tokens: {naechstes} (previous finish_reason: {finish}, last_call_elapsed={elapsed_call:.3f}s, last_tokens={last_tokens})")
             attempt += 1
+            current = int(naechstes)
             continue
 
         # Not truncated -> return the result
@@ -730,7 +721,7 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
             DEEP_PROMPT_SCORE_ONLY,
             prompt,
             step=100,
-            max_tokens_cap=1000,
+            max_tokens_cap=max(1000, int(getattr(cfg, "max_tokens_deep", max_tokens_deep_expl) or max_tokens_deep_expl) * 2),
             cfg=cfg,
         )
         t_elapsed_deep = time.perf_counter() - t_start_deep

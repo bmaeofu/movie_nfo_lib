@@ -58,13 +58,37 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
 
 ## 3. LLM-Client-Architektur (movie_metadata/llm.py)
 
-- `CLIENTS`-Dict mappt Instanz-Keys (`"mmdg"`, `"unraid"`) auf `{"base_url", "api_key", "client"}`.
-- `PREFERRED = "mmdg"`, `FALLBACK = "unraid"`. Diese Keys sind hartcodiert — NIE umbenennen.
+- `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client"}`; beide Keys sind
+  OpenAI-kompatible Clients auf Ollama (`api_key` wörtlich `"ollama"`):
+  `"ollama_instance"` (`OLLAMA_BASE_URL`) und `"fallback_ollama_instance"` (`OLLAMA_BASE_URL_FALLBACK`).
+- `PREFERRED = "ollama_instance"`, `FALLBACK = "fallback_ollama_instance"`. Diese Keys sind hartcodiert — NIE umbenennen.
+- Modelle: `DEEPMODEL` (env `OLLAMA_MODEL`) ist das einzige verwendete Modell; `FASTMODEL` ist `None`
+  (kein Fast-LLM-Call — der „FAST CHECK" in `smart_compare` ist nur eine Textlängenprüfung).
 - `get_client_for_call()` ist der einzige Einstieg für die Client-Wahl; probiert Preferred zuerst, fällt zurück, cached Verfügbarkeit.
 - `_llm_call_with_client_fallback()` umschließt jeden LLM-Aufruf mit Model-Not-Found-Erkennung und automatischem Fallback (innerhalb von `run_llm`).
 - `ensure_llm_preflight()` muss vor der Verarbeitung laufen, wenn Plot-Vergleich aktiv ist. NIE umgehen.
 - `LLM_TIMEOUT` (env `ADD_RATING_LLM_TIMEOUT`, Default `2.0`), `DEBUG_LLM_SELECTION` (env `ADD_RATING_DEBUG_LLM=1`).
 - Globale mutable Caches (`UNAVAILABLE_MODELS_BY_CLIENT`, `VERIFIED_MODELS_BY_CLIENT`, `SMART_COMPARE_CACHE`, `active_client_key`) sind per `threading.RLock` geschützt. NIE neuen globalen mutable State ohne Lock anlegen.
+
+### 3.1 Automatische Token-Erhöhung (NIE entfernen)
+
+`run_llm_with_retries()` ist der Pflicht-Wrapper um `run_llm()`: bei abgeschnittener
+Antwort (`finish_reason == "length"`) wird das Budget **schrittweise** um `step`
+(Default 100) erhöht und erneut versucht, bis die Antwort vollständig ist oder die
+Eskalationsgrenze `max_tokens_cap` erreicht **und einmal verwendet** wurde. Der
+Wrapper schreibt das gewachsene Budget nach `cfg.max_tokens_deep` zurück, damit
+folgende Aufrufe davon profitieren.
+
+- Regeln: das Wachstum darf **nicht** auf `tokens_used` basieren — das ist
+  `usage.total_tokens` und enthält die Prompt-Tokens; bei langen Prompts (NFO + TXT)
+  sprang die alte 2/3-Heuristik sofort auf den Cap, und der Retry entfiel komplett
+  (Ergebnis: ein einziger Call, abgeschnittene Antwort).
+- Die Grenze muss **über** dem Startbudget liegen: `smart_compare()` setzt
+  `max_tokens_cap = max(1000, 2 * max_tokens_deep)`. Bei `cap <= start` gibt es
+  keinen Retry (`smart_compare` historisch: Start 1500, Cap 1000 → ein Call, kein Retry).
+- Tests: `tests/test_llm_retries.py` (schrittweises Wachstum, Cap wird genau einmal
+  genutzt, langer Prompt springt nicht mehr auf den Cap, Rückwirkung auf
+  `cfg.max_tokens_deep`, `cap > start` für Start 100 und 1500).
 
 ## 4. Caching (NICHT UMGEHEN)
 
