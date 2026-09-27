@@ -714,7 +714,10 @@ def run_llm_with_retries(model, system_prompt, prompt, step=100, max_tokens_cap=
             _, call_client_key = get_client_for_call(model=model, timeout=LLM_TIMEOUT)
         except Exception:
             call_client_key = None
-        print(f"Calling LLM {model} on {call_client_key} with max_tokens={current}")
+        # Angezeigt wird das Modell der gewählten Instanz, sonst nennt die Zeile
+        # ein Rollen-Modell, das auf dieser Instanz gar nicht läuft.
+        call_model = model_for_client(call_client_key, model) or model
+        print(f"Calling LLM {call_model} on {call_client_key} with max_tokens={current}")
         raw, finish, tokens_used, elapsed_call, model_name = run_llm(model, system_prompt, prompt, max_tokens=current)
         last_tokens = current
         # propagate unexpected None
