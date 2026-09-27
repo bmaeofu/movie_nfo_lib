@@ -71,7 +71,7 @@ def _cases(cases_dir: Path, limit: int | None) -> list[Path]:
     return found[:limit] if limit else found
 
 
-def _measure(base_path: Path) -> dict:
+def _measure(base_path: Path, max_tokens_deep: int) -> dict:
     """Ein Plot-Vergleich über den Pipeline-Pfad, mit Ausgabe-Mitschnitt."""
     cfg = RunConfig(
         use_plot_similarity=True,
@@ -79,6 +79,7 @@ def _measure(base_path: Path) -> dict:
         llm_candidate_min_score=0.0,    # keine Vorab-Ablehnung
         plot_min_words=10,
         print_score=False,
+        max_tokens_deep=max_tokens_deep,
     )
     buffer = io.StringIO()
     started = time.perf_counter()
@@ -117,7 +118,32 @@ def main() -> int:
     parser.add_argument("--model-a", default=os.environ.get("OLLAMA_MODEL") or None)
     parser.add_argument("--model-b", default=os.environ.get("OLLAMA_MODEL_FALLBACK") or None)
     parser.add_argument("--limit", type=int, default=None, help="max. Anzahl Testfälle")
+    parser.add_argument(
+        "--max-tokens-deep", type=int, default=600,
+        help=(
+            "Token-Budget je Fall (Default 600). Gemessen: gemma4:e4b/e2b-it-qat "
+            "schneiden bei 100-150 Tokens ab und liefern keinen parsbaren Score; "
+            "ab ~600 gelingt der erste Aufruf."
+        ),
+    )
+    parser.add_argument(
+        "--retries", action="store_true",
+        help="Token-Eskalation zulassen (langsam); Default: genau EIN Aufruf je Fall",
+    )
     args = parser.parse_args()
+
+    if not args.retries:
+        # Ein Aufruf je Fall: vergleichbar und schnell. Ohne Abschaltung eskaliert
+        # run_llm_with_retries() das Budget bei abgeschnittenen Antworten.
+        def _single_shot(model, system_prompt, prompt, step=100, max_tokens_cap=1000,
+                         max_tokens_deep=100, cfg=None):
+            start = int(getattr(cfg, "max_tokens_deep", max_tokens_deep) or max_tokens_deep)
+            # Gleiche Log-Zeile wie run_llm_with_retries, damit die Auswertung einheitlich ist.
+            print(f"Calling LLM {model} on {llm.active_client_key or 'single-shot'} with max_tokens={start}")
+            raw, finish, tokens, _elapsed, name = llm.run_llm(model, system_prompt, prompt, max_tokens=start)
+            return raw, finish, tokens
+
+        llm.run_llm_with_retries = _single_shot
 
     cases = _cases(Path(args.cases), args.limit)
     if not cases:
@@ -144,13 +170,17 @@ def main() -> int:
         print("Keine nutzbare Instanz — Abbruch.")
         return 1
 
-    print(f"\nTestfälle: {len(cases)}  |  Instanzen: {', '.join(n for n, _, _ in aktive)}\n")
+    modus = "Token-Eskalation" if args.retries else "1 Aufruf je Fall"
+    print(
+        f"\nTestfälle: {len(cases)}  |  Instanzen: {', '.join(n for n, _, _ in aktive)}  |  "
+        f"Budget={args.max_tokens_deep} Tokens  |  {modus}\n"
+    )
     ergebnisse: dict[str, list[dict]] = {name: [] for name, _, _ in aktive}
 
     for name, url, model in aktive:
         _force_instance(url, model)
         for base in cases:
-            result = _measure(base)
+            result = _measure(base, args.max_tokens_deep)
             result["case"] = base.name
             result["instance_label"] = name
             ergebnisse[name].append(result)
