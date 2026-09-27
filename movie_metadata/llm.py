@@ -84,6 +84,31 @@ def describe_llm_models(requested_model: str | None = None) -> str:
         f"{key}={model_for_client(key, requested_model) or '-'}" for key in CLIENTS
     )
 
+
+def describe_llm_instances(requested_model: str | None = None, timeout: float = LLM_TIMEOUT) -> str:
+    """Je Instanz: URL, Modell, Erreichbarkeit und ob das Modell dort vorhanden ist.
+
+    Damit ist im Log nachvollziehbar, warum eine Instanz gewählt oder verworfen
+    wurde (z. B. bevorzugte Instanz nicht erreichbar oder Modell fehlt).
+    """
+    parts = []
+    for key, info in CLIENTS.items():
+        instance_model = model_for_client(key, requested_model)
+        probe = check_ollama_instance_and_model(
+            info.get("base_url", ""),
+            model=instance_model,
+            api_key=info.get("api_key"),
+            timeout=timeout,
+        )
+        parts.append(
+            f"{key} (url={info.get('base_url') or '-'} model={instance_model or '-'}): "
+            f"reachable={probe.get('instance_available', False)} "
+            f"model_found={probe.get('model_available', False)} "
+            f"latency={float(probe.get('latency_s', 0.0)):.3f}s "
+            f"models={probe.get('models', [])}"
+        )
+    return " | ".join(parts)
+
 # Instantiate OpenAI client objects from the base_url/api_key entries
 for _k, _info in list(CLIENTS.items()):
     if "client" not in _info:
@@ -381,25 +406,9 @@ def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str
     with _active_client_lock:
         selected = select_client(PREFERRED, FALLBACK, model=model, timeout=timeout)
         if selected is None:
-            diagnostics = []
-            for key, info in CLIENTS.items():
-                instance_model = model_for_client(key, model)
-                probe = check_ollama_instance_and_model(
-                    info.get("base_url", ""),
-                    model=instance_model,
-                    api_key=info.get("api_key"),
-                    timeout=timeout,
-                )
-                diagnostics.append(
-                    f"{key} (model={instance_model or '-'}): reachable={probe.get('instance_available', False)} "
-                    f"latency={float(probe.get('latency_s', 0.0)):.3f}s "
-                    f"model_found={probe.get('model_available', False)} "
-                    f"models={probe.get('models', [])}"
-                )
-            diag_text = " | ".join(diagnostics)
             raise RuntimeError(
                 f"No available LLM instance found for model {model!r}. "
-                f"Instance diagnostics: {diag_text}"
+                f"Instance diagnostics: {describe_llm_instances(model, timeout=timeout)}"
             )
         active_client_key = selected
         if DEBUG_LLM_SELECTION:
