@@ -58,11 +58,18 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
 
 ## 3. LLM-Client-Architektur (movie_metadata/llm.py)
 
-- `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client"}`; beide Keys sind
+- `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client", "model"}`; beide Keys sind
   OpenAI-kompatible Clients auf Ollama (`api_key` wörtlich `"ollama"`):
   `"ollama_instance"` (`OLLAMA_BASE_URL`) und `"fallback_ollama_instance"` (`OLLAMA_BASE_URL_FALLBACK`).
 - `PREFERRED = "ollama_instance"`, `FALLBACK = "fallback_ollama_instance"`. Diese Keys sind hartcodiert — NIE umbenennen.
-- Modelle: `DEEPMODEL` (env `OLLAMA_MODEL`) ist das einzige verwendete Modell; `FASTMODEL` ist `None`
+- **Instanzabhängige Modelle:** jede Instanz kann ein eigenes Modell hosten —
+  `"model"` = `OLLAMA_MODEL` bzw. `OLLAMA_MODEL_FALLBACK`. `model_for_client(client_key, requested)`
+  liefert das Instanzmodell, sonst das angeforderte Rollen-Modell (bisheriges Verhalten).
+  Auflösung passiert an **allen** Entscheidungsstellen: `is_instance_available()` (Probe prüft
+  das Instanzmodell), `run_llm()` (create-Call und Rückgabe), `_llm_call_with_client_fallback()`
+  (Alternativ-Instanz bekommt ihr eigenes Modell) und `_smart_compare_cache_key()`
+  (Antwort kann je Instanz abweichen). `describe_llm_models()` liefert `Instanz=Modell` für Logs.
+- Modelle: `DEEPMODEL` (env `OLLAMA_MODEL`) ist das angeforderte Rollen-Modell; `FASTMODEL` ist `None`
   (kein Fast-LLM-Call — der „FAST CHECK" in `smart_compare` ist nur eine Textlängenprüfung).
 - `get_client_for_call()` ist der einzige Einstieg für die Client-Wahl; probiert Preferred zuerst, fällt zurück, cached Verfügbarkeit.
 - `_llm_call_with_client_fallback()` umschließt jeden LLM-Aufruf mit Model-Not-Found-Erkennung und automatischem Fallback (innerhalb von `run_llm`).

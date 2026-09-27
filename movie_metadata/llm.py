@@ -52,14 +52,36 @@ CLIENTS: dict[str, dict[str, Any]] = {
     "ollama_instance": {
         "base_url": os.environ.get("OLLAMA_BASE_URL", ""),
         "api_key": "ollama",
+        # Instanz-eigenes Modell (Rollen-Modell bleibt Default, siehe model_for_client()).
+        "model": os.environ.get("OLLAMA_MODEL", "") or None,
     },
     "fallback_ollama_instance": {
         "base_url": os.environ.get("OLLAMA_BASE_URL_FALLBACK", ""),
         "api_key": "ollama",
+        "model": os.environ.get("OLLAMA_MODEL_FALLBACK", "") or None,
     },
 }
 PREFERRED: str = "ollama_instance"
 FALLBACK: str = "fallback_ollama_instance"
+
+
+def model_for_client(client_key: str | None, requested_model: str | None = None) -> str | None:
+    """Modell für eine Instanz: instanz-eigenes Modell, sonst das angeforderte.
+
+    Jede Ollama-Instanz kann ein anderes Modell hosten: `ollama_instance` nutzt
+    `OLLAMA_MODEL`, `fallback_ollama_instance` optional `OLLAMA_MODEL_FALLBACK`.
+    Ist kein Instanzmodell gesetzt, gilt das angeforderte (Rollen-)Modell — das
+    bisherige Verhalten bleibt damit unverändert.
+    """
+    info = CLIENTS.get(client_key or "") or {}
+    return info.get("model") or requested_model
+
+
+def describe_llm_models(requested_model: str | None = None) -> str:
+    """Instanz → Modell als Text für Logs und Diagnose."""
+    return ", ".join(
+        f"{key}={model_for_client(key, requested_model) or '-'}" for key in CLIENTS
+    )
 
 # Instantiate OpenAI client objects from the base_url/api_key entries
 for _k, _info in list(CLIENTS.items()):
@@ -247,6 +269,8 @@ def is_instance_available(client_key: str, model: str | None, timeout: float = L
     info = CLIENTS.get(client_key)
     if not info:
         return False
+    # Instanz-eigenes Modell prüfen, nicht das Rollen-Modell.
+    model = model_for_client(client_key, model)
     normalized_model = _normalize_model_name(model)
     if normalized_model and normalized_model in UNAVAILABLE_MODELS_BY_CLIENT.get(client_key, set()):
         if DEBUG_LLM_SELECTION:
@@ -356,14 +380,15 @@ def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str
         if selected is None:
             diagnostics = []
             for key, info in CLIENTS.items():
+                instance_model = model_for_client(key, model)
                 probe = check_ollama_instance_and_model(
                     info.get("base_url", ""),
-                    model=model,
+                    model=instance_model,
                     api_key=info.get("api_key"),
                     timeout=timeout,
                 )
                 diagnostics.append(
-                    f"{key}: reachable={probe.get('instance_available', False)} "
+                    f"{key} (model={instance_model or '-'}): reachable={probe.get('instance_available', False)} "
                     f"latency={float(probe.get('latency_s', 0.0)):.3f}s "
                     f"model_found={probe.get('model_available', False)} "
                     f"models={probe.get('models', [])}"
@@ -380,12 +405,17 @@ def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str
 
 
 def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | None, call_fn, caller_name: str = ""):
-    """Execute one LLM call and retry once on the alternate client when needed."""
+    """Execute one LLM call and retry once on the alternate client when needed.
+
+    `call_fn(client_obj, model)` erhält das **instanz-eigene** Modell; beim
+    Wechsel auf die Alternativ-Instanz wird es erneut aufgelöst, damit dort das
+    passende Modell verwendet wird.
+    """
     global active_client_key
 
     label = f" in {caller_name}" if caller_name else ""
     try:
-        return call_fn(client_obj)
+        return call_fn(client_obj, model)
     except Exception as e:
         print(f"LLM call failed on {client_key}{label}: {e}. Trying fallback...")
         if _is_model_not_found_error(e):
@@ -398,14 +428,15 @@ def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | Non
         if alt_client is None:
             raise RuntimeError(f"No client object available for fallback key {alt_key}")
 
+        alt_model = model_for_client(alt_key, model) or model
         try:
-            response = call_fn(alt_client)
+            response = call_fn(alt_client, alt_model)
             with _active_client_lock:
                 active_client_key = alt_key
             return response
         except Exception as e2:
             if _is_model_not_found_error(e2):
-                _mark_model_unavailable(alt_key, model)
+                _mark_model_unavailable(alt_key, alt_model)
             print(f"Fallback failed{label} on {alt_key}: {e2}")
             raise
 
@@ -567,13 +598,15 @@ def run_llm(model, system_prompt, prompt, max_tokens=400):
     t0 = time.perf_counter()
     # get client (may perform on-demand probe if active client is fallback)
     client_obj, client_key = get_client_for_call(model=model, timeout=LLM_TIMEOUT)
+    # Modell der gewählten Instanz verwenden (z. B. anderes Modell auf der Fallback-Instanz).
+    effective_model = model_for_client(client_key, model) or model
     try:
         response = _llm_call_with_client_fallback(
             client_obj,
             client_key,
-            model,
-            lambda c: c.chat.completions.create(
-                model=model,
+            effective_model,
+            lambda c, m: c.chat.completions.create(
+                model=m,
                 temperature=0,
                 max_tokens=max_tokens,
                 messages=[
@@ -585,7 +618,7 @@ def run_llm(model, system_prompt, prompt, max_tokens=400):
         )
     except Exception as e:
         elapsed = time.perf_counter() - t0
-        return "", f"error: {type(e).__name__}: {e}", 0, elapsed, model
+        return "", f"error: {type(e).__name__}: {e}", 0, elapsed, effective_model
 
     try:
         choice = response.choices[0]
@@ -594,7 +627,7 @@ def run_llm(model, system_prompt, prompt, max_tokens=400):
     except Exception as e:
         elapsed = time.perf_counter() - t0
         print(f"LLM response parsing failed: {e} (elapsed {elapsed:.3f}s)")
-        return "", f"error: {type(e).__name__}: {e}", 0, elapsed, model
+        return "", f"error: {type(e).__name__}: {e}", 0, elapsed, effective_model
 
     # extract token usage if available
     tokens_used = None
@@ -620,8 +653,8 @@ def run_llm(model, system_prompt, prompt, max_tokens=400):
         used = client_key
     except Exception:
         used = None
-    print(f"LLM model={model} used={used} elapsed={elapsed:.3f}s tokens passed={max_tokens} tokens used={tokens_used} finish={finish_reason} result={deep_score}")
-    return content, finish_reason, (tokens_used or 0), elapsed, model
+    print(f"LLM model={effective_model} (requested={model}) used={used} elapsed={elapsed:.3f}s tokens passed={max_tokens} tokens used={tokens_used} finish={finish_reason} result={deep_score}")
+    return content, finish_reason, (tokens_used or 0), elapsed, effective_model
 
 
 def run_llm_with_retries(model, system_prompt, prompt, step=100, max_tokens_cap=2000, max_tokens_deep=100, cfg: RunConfig | None = None):
@@ -755,6 +788,8 @@ def _smart_compare_cache_key(nfo: str | None, txt: str | None, cfg: RunConfig | 
     prompt_hash = hashlib.sha256(DEEP_PROMPT_SCORE_ONLY.encode("utf-8")).hexdigest()
     return (
         DEEPMODEL,
+        model_for_client(PREFERRED, DEEPMODEL),
+        model_for_client(FALLBACK, DEEPMODEL),
         prompt_hash,
         int(getattr(cfg, "max_tokens_deep", max_tokens_deep_expl) or max_tokens_deep_expl),
         nfo_hash,
@@ -769,7 +804,7 @@ def smart_compare_cached(nfo, txt, cfg: RunConfig | None = None):
     cfg = cfg or RunConfig()
     nfo_text = nfo or ""
     txt_text = txt or ""
-    key = _smart_compare_cache_key(nfo_text, txt_text, cfg)
+    key = __cache_key(nfo_text, txt_text, cfg)
 
     with _smart_compare_cache_lock:
         cached = SMART_COMPARE_CACHE.get(key)

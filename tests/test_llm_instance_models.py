@@ -1,0 +1,131 @@
+"""Tests für instanzabhängige Modelle.
+
+Jede Ollama-Instanz kann ein eigenes Modell hosten: `ollama_instance` nutzt
+`OLLAMA_MODEL`, `fallback_ollama_instance` optional `OLLAMA_MODEL_FALLBACK`.
+Ohne Instanzmodell gilt weiterhin das angeforderte Rollen-Modell.
+"""
+from types import SimpleNamespace
+
+import pytest
+
+from movie_metadata import llm
+
+
+@pytest.fixture(autouse=True)
+def _isolierte_caches(monkeypatch):
+    """Keine Netzabfragen und keine Zustandsreste zwischen Tests."""
+    monkeypatch.setattr(llm, "VERIFIED_MODELS_BY_CLIENT", {})
+    monkeypatch.setattr(llm, "UNAVAILABLE_MODELS_BY_CLIENT", {})
+    monkeypatch.setattr(llm, "active_client_key", None)
+
+
+def _setze_modelle(monkeypatch, preferred=None, fallback=None):
+    monkeypatch.setitem(llm.CLIENTS[llm.PREFERRED], "model", preferred)
+    monkeypatch.setitem(llm.CLIENTS[llm.FALLBACK], "model", fallback)
+
+
+def test_model_for_client_prefers_instance_model(monkeypatch):
+    _setze_modelle(monkeypatch, preferred="modell-a", fallback="modell-b")
+
+    assert llm.model_for_client(llm.PREFERRED, "rollen-modell") == "modell-a"
+    assert llm.model_for_client(llm.FALLBACK, "rollen-modell") == "modell-b"
+
+
+def test_model_for_client_falls_back_to_requested(monkeypatch):
+    _setze_modelle(monkeypatch, preferred=None, fallback=None)
+
+    assert llm.model_for_client(llm.PREFERRED, "rollen-modell") == "rollen-modell"
+    assert llm.model_for_client("unbekannt", "rollen-modell") == "rollen-modell"
+
+
+def test_is_instance_available_probes_instance_model(monkeypatch):
+    _setze_modelle(monkeypatch, preferred="modell-a", fallback="modell-b")
+    gesehen: list[tuple[str, str | None]] = []
+
+    def fake_check(base_url, model=None, api_key=None, timeout=None):
+        gesehen.append((base_url, model))
+        return {"instance_available": True, "model_available": True, "models": [model], "latency_s": 0.0}
+
+    monkeypatch.setattr(llm, "check_ollama_instance_and_model", fake_check)
+
+    assert llm.is_instance_available(llm.PREFERRED, "rollen-modell") is True
+    assert llm.is_instance_available(llm.FALLBACK, "rollen-modell") is True
+
+    assert gesehen == [
+        (llm.CLIENTS[llm.PREFERRED]["base_url"], "modell-a"),
+        (llm.CLIENTS[llm.FALLBACK]["base_url"], "modell-b"),
+    ]
+
+
+def test_run_llm_uses_model_of_selected_instance(monkeypatch):
+    _setze_modelle(monkeypatch, preferred="modell-a", fallback="modell-b")
+    benutzt: list[str] = []
+
+    class _FakeClient:
+        class chat:  # noqa: N801
+            class completions:  # noqa: N801
+                @staticmethod
+                def create(model, **_kwargs):
+                    benutzt.append(model)
+                    return SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                message=SimpleNamespace(content="Score: 0.9"),
+                                finish_reason="stop",
+                            )
+                        ],
+                        usage=SimpleNamespace(total_tokens=42),
+                    )
+
+    monkeypatch.setattr(
+        llm, "get_client_for_call", lambda model=None, timeout=None: (_FakeClient(), llm.FALLBACK)
+    )
+
+    _content, finish, tokens, _elapsed, used_model = llm.run_llm("rollen-modell", "sys", "prompt")
+
+    assert finish == "stop"
+    assert benutzt == ["modell-b"]
+    assert used_model == "modell-b"
+    assert tokens == 42
+
+
+def test_fallback_call_uses_alternate_instance_model(monkeypatch):
+    _setze_modelle(monkeypatch, preferred="modell-a", fallback="modell-b")
+    versuche: list[str] = []
+
+    def call_fn(_client, model):
+        versuche.append(model)
+        if len(versuche) == 1:
+            raise RuntimeError("model not found")
+        return "ok"
+
+    monkeypatch.setattr(llm, "is_instance_available", lambda *a, **k: True)
+    monkeypatch.setattr(llm, "_is_model_not_found_error", lambda _exc: True)
+
+    ergebnis = llm._llm_call_with_client_fallback(
+        object(), llm.PREFERRED, "modell-a", call_fn, caller_name="test"
+    )
+
+    assert ergebnis == "ok"
+    assert versuche == ["modell-a", "modell-b"]
+
+
+def test_cache_key_changes_with_instance_model(monkeypatch):
+    from movie_metadata.config import RunConfig
+
+    _setze_modelle(monkeypatch, preferred="modell-a", fallback="modell-b")
+    key1 = llm._smart_compare_cache_key("nfo", "txt", RunConfig())
+
+    _setze_modelle(monkeypatch, preferred="modell-a", fallback="modell-c")
+    key2 = llm._smart_compare_cache_key("nfo", "txt", RunConfig())
+
+    assert key1 != key2
+
+
+def test_describe_llm_models(monkeypatch):
+    _setze_modelle(monkeypatch, preferred="modell-a", fallback="modell-b")
+
+    text = llm.describe_llm_models("rollen-modell")
+
+    assert f"{llm.PREFERRED}=modell-a" in text
+    assert f"{llm.FALLBACK}=modell-b" in text
