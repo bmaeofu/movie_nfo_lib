@@ -23,6 +23,23 @@ if DEBUG_LLM_SELECTION:
 # Can be overridden with environment variable ADD_RATING_LLM_TIMEOUT (seconds).
 LLM_TIMEOUT = float(os.environ.get("ADD_RATING_LLM_TIMEOUT", "2.0"))
 
+#: Steuerung des Modell-"Denkens" über die OpenAI-kompatible Schnittstelle.
+#: `none` schaltet das Reasoning ab und wirkt bei Thinking-Modellen (z. B.
+#: gemma4-it-qat) wie Ollamas natives `think: false`; Nicht-Thinking-Modelle
+#: (z. B. llama3:8b-instruct) akzeptieren `none` ebenfalls. Werte wie `low`/
+#: `high` würden solche Modelle mit HTTP 400 ablehnen — deshalb wird nur der
+#: unten stehende Satz zugelassen und im Fehlerfall automatisch abgeschaltet.
+_ALLOWED_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+LLM_REASONING_EFFORT: str | None = (
+    (os.environ.get("OLLAMA_REASONING_EFFORT", "") or "").strip().lower() or None
+)
+if LLM_REASONING_EFFORT is not None and LLM_REASONING_EFFORT not in _ALLOWED_REASONING_EFFORTS:
+    print(
+        f"WARN OLLAMA_REASONING_EFFORT={LLM_REASONING_EFFORT!r} unbekannt — ignoriert "
+        f"(erlaubt: {', '.join(_ALLOWED_REASONING_EFFORTS)})"
+    )
+    LLM_REASONING_EFFORT = None
+
 # FASTMODEL = "llama3:8b-instruct-q4_0"
 FASTMODEL: str | None = None
 DEEPMODEL: str | None = os.environ.get("OLLAMA_MODEL", "") or None

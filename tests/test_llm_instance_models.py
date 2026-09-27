@@ -129,3 +129,76 @@ def test_describe_llm_models(monkeypatch):
 
     assert f"{llm.PREFERRED}=modell-a" in text
     assert f"{llm.FALLBACK}=modell-b" in text
+
+
+class _FakeClient:
+    """OpenAI-Client-Attrappe, die die übergebenen kwargs aufzeichnet."""
+
+    def __init__(self, fehler: Exception | None = None):
+        self.kwargs: list[dict] = []
+        self._fehler = fehler
+        aeussere = self
+
+        class _Completions:
+            @staticmethod
+            def create(**kwargs):
+                aeussere.kwargs.append(kwargs)
+                # Wie der echte Server: der Fehler tritt nur MIT dem Parameter auf.
+                if aeussere._fehler is not None and "reasoning_effort" in kwargs:
+                    raise aeussere._fehler
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(
+                        message=SimpleNamespace(content="Score: 0.9"), finish_reason="stop")],
+                    usage=SimpleNamespace(total_tokens=11),
+                )
+
+        self.chat = SimpleNamespace(completions=_Completions())
+
+
+def _mit_effort(monkeypatch, effort, fehler=None):
+    """Fake-Client ohne Netz: keine Instanz-Probes, keine Alternativ-Instanz."""
+    monkeypatch.setattr(llm, "LLM_REASONING_EFFORT", effort)
+    monkeypatch.setattr(llm, "_REASONING_EFFORT_SUPPORTED", True)
+    monkeypatch.setattr(llm, "is_instance_available", lambda *a, **k: False)
+    fake = _FakeClient(fehler)
+    monkeypatch.setattr(llm, "get_client_for_call", lambda model=None, timeout=None: (fake, llm.PREFERRED))
+    return fake
+
+
+def test_reasoning_effort_not_sent_without_env(monkeypatch):
+    fake = _mit_effort(monkeypatch, None)
+
+    llm.run_llm("m", "sys", "prompt")
+
+    assert "reasoning_effort" not in fake.kwargs[0]
+
+
+def test_reasoning_effort_sent_when_configured(monkeypatch):
+    fake = _mit_effort(monkeypatch, "none")
+
+    llm.run_llm("m", "sys", "prompt")
+
+    assert fake.kwargs[0]["reasoning_effort"] == "none"
+
+
+def test_reasoning_effort_retried_without_param_when_unsupported(monkeypatch):
+    """Nicht-Thinking-Modelle lehnen den Parameter ab -> einmal ohne wiederholen."""
+    fake = _mit_effort(monkeypatch, "low", fehler=RuntimeError("400 does not support thinking"))
+
+    content, finish, _tokens, _elapsed, _model = llm.run_llm("m", "sys", "prompt")
+
+    assert finish == "stop"
+    assert content == "Score: 0.9"
+    assert fake.kwargs[0].get("reasoning_effort") == "low"   # erster Versuch mit Parameter
+    assert "reasoning_effort" not in fake.kwargs[-1]          # Wiederholung ohne
+    assert llm._REASONING_EFFORT_SUPPORTED is False           # für den Rest des Laufs aus
+
+
+def test_other_errors_are_not_retried(monkeypatch):
+    fake = _mit_effort(monkeypatch, "none", fehler=RuntimeError("connection reset"))
+
+    content, finish, _tokens, _elapsed, _model = llm.run_llm("m", "sys", "prompt")
+
+    assert finish.startswith("error:")
+    assert len(fake.kwargs) == 1
+    assert llm._REASONING_EFFORT_SUPPORTED is True

@@ -20,6 +20,7 @@ from movie_metadata.config import (
     DEBUG_LLM_SELECTION,
     DEEPMODEL,
     FASTMODEL,
+    LLM_REASONING_EFFORT,
     LLM_TIMEOUT,
     RunConfig,
     max_tokens_deep_expl,
@@ -99,6 +100,8 @@ if DEBUG_LLM_SELECTION:
 
 # active client key (one of PREFERRED/FALLBACK). Protected by _active_client_lock.
 active_client_key: str | None = None
+#: Wird auf False gesetzt, wenn das Modell `reasoning_effort` ablehnt (HTTP 400).
+_REASONING_EFFORT_SUPPORTED: bool = True
 _active_client_lock: threading.RLock = threading.RLock()
 UNAVAILABLE_MODELS_BY_CLIENT: dict[str, set[str]] = {}
 VERIFIED_MODELS_BY_CLIENT: dict[str, set[str]] = {}
@@ -595,13 +598,18 @@ def extract_score_and_expl(text):
 # ---------------------------------------------------------------------------
 
 def run_llm(model, system_prompt, prompt, max_tokens=400):
+    global _REASONING_EFFORT_SUPPORTED
     t0 = time.perf_counter()
     # get client (may perform on-demand probe if active client is fallback)
     client_obj, client_key = get_client_for_call(model=model, timeout=LLM_TIMEOUT)
     # Modell der gewählten Instanz verwenden (z. B. anderes Modell auf der Fallback-Instanz).
     effective_model = model_for_client(client_key, model) or model
-    try:
-        response = _llm_call_with_client_fallback(
+
+    def _call(use_reasoning_effort: bool):
+        extra = {}
+        if use_reasoning_effort and LLM_REASONING_EFFORT and _REASONING_EFFORT_SUPPORTED:
+            extra["reasoning_effort"] = LLM_REASONING_EFFORT
+        return _llm_call_with_client_fallback(
             client_obj,
             client_key,
             effective_model,
@@ -613,12 +621,31 @@ def run_llm(model, system_prompt, prompt, max_tokens=400):
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt},
                 ],
+                **extra,
             ),
             caller_name="run_llm",
         )
+
+    try:
+        response = _call(use_reasoning_effort=True)
     except Exception as e:
-        elapsed = time.perf_counter() - t0
-        return "", f"error: {type(e).__name__}: {e}", 0, elapsed, effective_model
+        # Nicht-Thinking-Modelle (z. B. llama3:8b-instruct) lehnen `reasoning_effort`
+        # mit HTTP 400 ab. Dann den Parameter global abschalten und einmal ohne ihn
+        # wiederholen — so bleibt OLLAMA_REASONING_EFFORT gefahrlos setzbar.
+        if LLM_REASONING_EFFORT and _REASONING_EFFORT_SUPPORTED and "does not support thinking" in str(e).lower():
+            _REASONING_EFFORT_SUPPORTED = False
+            print(
+                f"WARN Modell {effective_model!r} unterstützt kein Thinking — "
+                f"OLLAMA_REASONING_EFFORT={LLM_REASONING_EFFORT!r} wird für diesen Lauf ignoriert"
+            )
+            try:
+                response = _call(use_reasoning_effort=False)
+            except Exception as e2:
+                elapsed = time.perf_counter() - t0
+                return "", f"error: {type(e2).__name__}: {e2}", 0, elapsed, effective_model
+        else:
+            elapsed = time.perf_counter() - t0
+            return "", f"error: {type(e).__name__}: {e}", 0, elapsed, effective_model
 
     try:
         choice = response.choices[0]

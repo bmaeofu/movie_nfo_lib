@@ -75,6 +75,16 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
 - `_llm_call_with_client_fallback()` umschließt jeden LLM-Aufruf mit Model-Not-Found-Erkennung und automatischem Fallback (innerhalb von `run_llm`).
 - `ensure_llm_preflight()` muss vor der Verarbeitung laufen, wenn Plot-Vergleich aktiv ist. NIE umgehen.
 - `LLM_TIMEOUT` (env `ADD_RATING_LLM_TIMEOUT`, Default `2.0`), `DEBUG_LLM_SELECTION` (env `ADD_RATING_DEBUG_LLM=1`).
+- `LLM_REASONING_EFFORT` (env `OLLAMA_REASONING_EFFORT`): steuert das Modell-Denken über die
+  OpenAI-kompatible Schnittstelle. `none` schaltet Reasoning ab — bei Thinking-Modellen
+  (gemma4-it-qat) wirkt es wie Ollamas natives `think: false` (messbar 506 → 7 Completion-Tokens,
+  13,9 s → 0,3 s), Nicht-Thinking-Modelle (llama3:8b-instruct) akzeptieren `none` ebenfalls.
+  Werte `minimal|low|medium|high` lehnen Nicht-Thinking-Modelle mit HTTP 400 ab; deshalb wird nur
+  dieser Satz zugelassen (unbekannte Werte werden mit `WARN … ignoriert`) und beim Fehler
+  „does not support thinking" der Parameter automatisch global abgeschaltet und der Aufruf einmal
+  ohne ihn wiederholt (`_REASONING_EFFORT_SUPPORTED`). Achtung: Reasoning **abschalten senkt die
+  Treffsicherheit** bei Thinking-Modellen (gemma4:e4b: 0,9 → 0,5 auf einem passenden Paar) — für den
+  Plot-Vergleich ist ein Instruct-Modell ohne Thinking die bessere Wahl.
 - Globale mutable Caches (`UNAVAILABLE_MODELS_BY_CLIENT`, `VERIFIED_MODELS_BY_CLIENT`, `SMART_COMPARE_CACHE`, `active_client_key`) sind per `threading.RLock` geschützt. NIE neuen globalen mutable State ohne Lock anlegen.
 
 ### 3.1 Automatische Token-Erhöhung (NIE entfernen)
