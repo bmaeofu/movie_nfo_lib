@@ -97,3 +97,23 @@ def test_smart_compare_cap_always_above_start(monkeypatch, start, erwarteter_cap
 
     assert gesehen["cap"] == erwarteter_cap
     assert gesehen["cap"] > start
+
+
+def test_smart_compare_cached_reuses_result_and_calls_llm_once(monkeypatch):
+    """Regression: smart_compare_cached() muss den Cache-Key korrekt bilden."""
+    aufrufe: list[int] = []
+
+    def fake_run_llm(model, system_prompt, prompt, max_tokens=400):
+        aufrufe.append(max_tokens)
+        return "Score: 0.75\nExplanation: gleich", "stop", 120, 0.01, model
+
+    monkeypatch.setattr(llm, "run_llm", fake_run_llm)
+    monkeypatch.setattr(llm, "SMART_COMPARE_CACHE", {})
+    cfg = RunConfig(max_tokens_deep=100)
+
+    erst = llm.smart_compare_cached("Italien im siebzehnten Jahrhundert: Hinter den Mauern des Klosters versetzt die Novizin alle in Erstaunen", "Eine junge Frau tritt in ein Kloster ein und erregt mit ihren Visionen grosses Aufsehen", cfg)
+    zweitens = llm.smart_compare_cached("Italien im siebzehnten Jahrhundert: Hinter den Mauern des Klosters versetzt die Novizin alle in Erstaunen", "Eine junge Frau tritt in ein Kloster ein und erregt mit ihren Visionen grosses Aufsehen", cfg)
+
+    assert erst == zweitens
+    assert erst[0] == 0.75
+    assert len(aufrufe) == 1          # zweiter Aufruf kommt aus dem Cache

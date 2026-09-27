@@ -804,7 +804,7 @@ def smart_compare_cached(nfo, txt, cfg: RunConfig | None = None):
     cfg = cfg or RunConfig()
     nfo_text = nfo or ""
     txt_text = txt or ""
-    key = __cache_key(nfo_text, txt_text, cfg)
+    key = _smart_compare_cache_key(nfo_text, txt_text, cfg)
 
     with _smart_compare_cache_lock:
         cached = SMART_COMPARE_CACHE.get(key)
