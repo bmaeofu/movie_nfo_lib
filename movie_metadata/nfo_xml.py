@@ -73,6 +73,7 @@ STATUS_TAGS_AT_END: set[str] = {
     'rescrape_date',
     'plot_sim_score',
     'plot_sim_score_date',
+    'plot_sim_score_model',
     'nfostatus',
 }
 

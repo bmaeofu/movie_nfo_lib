@@ -461,3 +461,8 @@ def test_has_recording_metadata_requires_scoreable_fields() -> None:
     assert has_recording_metadata({"year": 1999}) is True
     assert has_recording_metadata({"duration": 112}) is True
     assert has_recording_metadata({"info_line": "Spielfilm USA 1999"}) is True
+def test_plot_score_model_follows_plot_score_in_template_order():
+    order = nfo_xml.get_template_tag_order()
+
+    assert order.index("plot_sim_score_model") == order.index("plot_sim_score_date") + 1
+    assert "plot_sim_score_model" in nfo_xml.STATUS_TAGS_AT_END

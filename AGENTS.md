@@ -175,6 +175,7 @@ einem reinen Dateinamen eine NFO zu erzeugen.
 - Alle `.nfo`-Schreibvorgänge über `persist_nfo_and_refresh()`. NIE `ET.tostring()` + `open().write()` direkt.
 - `upsert_rating()` für Rating-Knoten (eingebaute Dedup).
 - `set_tag_text()` für einfache Text-Tags mit korrekter Positionierung; Reihenfolge aus `nfo_template.nfo` via `get_template_tag_order()`/`find_insert_index_by_template()`.
+- `<plot_sim_score_model>` gehört direkt hinter `<plot_sim_score_date>` in `nfo_template.nfo` und `STATUS_TAGS_AT_END`; der Konsument speichert dort das Modell, das den gecachten Plot-Score erzeugt hat.
 - `update_missing_artwork_in_nfo()` ergänzt NUR fehlendes Poster/Fanart (überschreibt vorhandene Werte nicht).
 
 ## 7. Coding Guidelines

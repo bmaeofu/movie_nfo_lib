@@ -39,6 +39,7 @@
   <dateadded />
   <plot_sim_score />
   <plot_sim_score_date />
+  <plot_sim_score_model />
   <nfostatus>Check nfo file (score=0.00 Threshold 12.0; plot is empty or too short)</nfostatus>
   <nfo_updated>2026-08-06</nfo_updated>
 </movie>
