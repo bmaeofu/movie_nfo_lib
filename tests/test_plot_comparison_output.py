@@ -53,11 +53,13 @@ def test_cached_score_report_explains_reuse_even_without_score_logging(tmp_path,
         _config(),
         plot_report_used_instance=llm.FALLBACK,
         plot_report_used_model="gemma3:4b-it-q4_K_M",
+        plot_report_used_time="0.542s",
     )
 
     report = (tmp_path / "La main du diable.plot.txt").read_text(encoding="utf-8")
     assert result[3] == "cached"
-    assert result[4] == f"Reusing plot similarity score from an earlier comparison in this run with model gemma3:4b-it-q4_K_M dated {date.today():%Y-%m-%d}"
+    assert result[4] == f"Reusing plot similarity score from an earlier comparison in this run with model gemma3:4b-it-q4_K_M; Time deepcompare: 0.542s dated {date.today():%Y-%m-%d}"
+    assert "Time deepcompare: 0.542s" in report
     header = report.splitlines()[0]
     assert "Requested Deep Model:" in header
     assert f"Used Instance: {llm.FALLBACK}" in header
@@ -93,3 +95,19 @@ def test_cached_nfo_score_reports_persisted_origin_model(tmp_path, monkeypatch):
     assert "Used Model: gemma3:4b-it-q4_K_M" in header
     assert "Requested Deep Model:" in header
     assert "previous comparison" in result[4]
+
+def test_llm_execution_time_is_written_to_rating_output_and_log(tmp_path, monkeypatch):
+    root, base = _write_inputs(tmp_path, cached_score=False)
+    monkeypatch.setattr(
+        llm,
+        "smart_compare_cached",
+        lambda *_args, **_kwargs: (0.95, "Deep model used: gemma3:4b-it-q4_K_M\\nTime deepcompare: 0.542s\\n"),
+    )
+    outfile = io.StringIO()
+    log_file = io.StringIO()
+
+    llm.compare_nfo_with_external(root, base, outfile, log_file, _config())
+
+    timing_line = "LLM plot comparison time: 0.542s"
+    assert timing_line in outfile.getvalue()
+    assert timing_line in log_file.getvalue()

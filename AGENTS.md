@@ -86,7 +86,7 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
   Treffsicherheit** bei Thinking-Modellen (gemma4:e4b: 0,9 → 0,5 auf einem passenden Paar) — für den
   Plot-Vergleich ist ein Instruct-Modell ohne Thinking die bessere Wahl.
 - `.plot.txt`-Berichte kennzeichnen gecachte NFO-Scores ohne Modellprovenienz als `Using plot similarity score stored in .nfo file from previous comparison`; vorhandenes `<plot_sim_score_model>` erscheint als `Used Model` im Header.
-- Ein Rescrape-Refresh mit Provenienz aus einem früheren Vergleich desselben Laufs meldet `Reusing plot similarity score from an earlier comparison in this run` samt Modell; bei geändertem Plot muss der NFO-Cache verworfen werden. `print_score=False` unterdrückt nur Statusmeldungen, nicht den Bericht.
+- Ein Rescrape-Refresh mit Provenienz aus einem früheren Vergleich desselben Laufs meldet `Reusing plot similarity score from an earlier comparison in this run` samt Modell und `Time deepcompare`; LLM-Zeiten erscheinen als `LLM plot comparison time: <seconds>` in `rating_output`/Log und als `Time deepcompare: <seconds>` in `.plot.txt`. Bei geändertem Plot muss der NFO-Cache verworfen werden. `print_score=False` unterdrückt nur Statusmeldungen, nicht den Bericht.
 - Globale mutable Caches (`UNAVAILABLE_MODELS_BY_CLIENT`, `VERIFIED_MODELS_BY_CLIENT`, `SMART_COMPARE_CACHE`, `active_client_key`) sind per `threading.RLock` geschützt. NIE neuen globalen mutable State ohne Lock anlegen.
 
 ### 3.1 Automatische Token-Erhöhung (NIE entfernen)

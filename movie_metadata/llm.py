@@ -1056,6 +1056,7 @@ def compare_nfo_with_external(
     precomputed_plot_similarity_status: str | None = None,
     plot_report_used_instance: str | None = None,
     plot_report_used_model: str | None = None,
+    plot_report_used_time: str | None = None,
 ):
     """
     Vergleicht NFO mit externer Datei (.txt, .log, .mkv.log)
@@ -1548,6 +1549,8 @@ def compare_nfo_with_external(
                 explanation = f"Reusing plot similarity score from an earlier comparison in this run{model_note}"
             else:
                 explanation = "Using plot similarity score stored in .nfo file from previous comparison"
+            if plot_report_used_time:
+                explanation += f"; Time deepcompare: {plot_report_used_time}"
             if plot_sim_score_last_updated is not None:
                 explanation = explanation + " dated " + plot_sim_score_last_updated
         else:
@@ -1587,6 +1590,14 @@ def compare_nfo_with_external(
                         outfile.write(inst_msg + "\n")
                     if log_file:
                         log_file.write(inst_msg + "\n")
+                time_match = re.search(r"Time deepcompare:\s*([0-9.]+s)", explanation or "")
+                if time_match:
+                    timing_msg = f"LLM plot comparison time: {time_match.group(1)}"
+                    print(timing_msg)
+                    if outfile:
+                        outfile.write(timing_msg + "\n")
+                    if log_file:
+                        log_file.write(timing_msg + "\n")
 
                 used_model = model_for_client(active_client_key, DEEPMODEL)
                 used_instance = active_client_key
