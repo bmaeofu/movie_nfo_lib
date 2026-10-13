@@ -540,7 +540,7 @@ Score: <float>
 Explanation: <text>
 """
 
-DEEP_PROMPT_SCORE_ONLY = """
+DEEP_PROMPT_SCORE_ONLY_OLD = """
 You are an expert in movie plot analysis.
 
 Task:
@@ -561,6 +561,24 @@ Output requirements:
 - Output ONLY and Format exactly: Score: <float>
 - Think carefully before answering and be prepared to explain the reasoning in the next step if asked but do not output any explanation in this step. 
 - Maximum 30 tokens
+"""
+
+DEEP_PROMPT_SCORE_ONLY = """
+You compare movie plots by semantic story identity, not wording or detail level. Compare the central goal, distinctive event/conflict, and participants in both summaries. A name appearing in one summary while the other describes the same person or team as a group is NOT a
+contradiction. Missing character names are not evidence of different protagonists.
+
+Score rubric:
+- 0.0-0.2: central events/conflicts are clearly incompatible.
+- 0.3-0.5: only broad genre/setting or generic elements overlap; no distinctive event matches.
+- 0.6-0.79: a distinctive central event matches, but the shared goal or story identity remains uncertain.
+- 0.8-1.0: the same distinctive central event AND goal match; use this range even if one summary is more detailed or names individuals while the other describes their group.
+
+Do not use different levels of detail as evidence against a match. Shared setting alone is insufficient.
+
+Output requirements:
+- Output ONLY and Format exactly: Score: <float>
+- Think carefully before answering and be prepared to explain the reasoning in the next step if asked but do not output any explanation in this step. 
+- Maximum 100 tokens
 """
 
 
