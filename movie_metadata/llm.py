@@ -1529,18 +1529,25 @@ def compare_nfo_with_external(
         pass
 
     used_model = None
+    used_instance = None
     explanation = "Plot similarity comparison not executed"
     plot_similarity_status = "not-run"
     if score < cfg.low_score_threshold and cfg.use_plot_similarity:
         if plot_similarity_score is not None:
             # msg = f'Found existing plot similarity score in NFO: {plot_similarity_score:.4f} for {base_path}'
             plot_similarity_status = "cached"
+            used_model = nfo_root.findtext("plot_sim_score_model") or plot_report_used_model
+            used_instance = plot_report_used_instance
             if cfg.print_score:
                 msg = f"{base_path} - score low, using existing plot similarity score {plot_similarity_score:.4f} in NFO aktualisiert vor {days_diff} Tagen (max_days_plot={cfg.max_days_plot}) "
                 print(msg)
                 outfile.write(msg + "\n")
                 log_file.write(msg + "\n")
-            explanation = "Using plot similarity score stored in .nfo file from previous comparison"
+            if plot_report_used_model or plot_report_used_instance:
+                model_note = f" with model {plot_report_used_model}" if plot_report_used_model else ""
+                explanation = f"Reusing plot similarity score from an earlier comparison in this run{model_note}"
+            else:
+                explanation = "Using plot similarity score stored in .nfo file from previous comparison"
             if plot_sim_score_last_updated is not None:
                 explanation = explanation + " dated " + plot_sim_score_last_updated
         else:
@@ -1582,6 +1589,7 @@ def compare_nfo_with_external(
                         log_file.write(inst_msg + "\n")
 
                 used_model = model_for_client(active_client_key, DEEPMODEL)
+                used_instance = active_client_key
                 if isinstance(explanation, str):
                     if explanation.startswith("LLM error:"):
                         plot_similarity_status = explanation
@@ -1673,7 +1681,7 @@ def compare_nfo_with_external(
             log_meta_line=log_meta_line_arg,
             description_meta_line=description_meta_line if "description_meta_line" in locals() else None,
             used_model=used_model or plot_report_used_model,
-            used_instance=active_client_key if used_model else plot_report_used_instance,
+            used_instance=used_instance or plot_report_used_instance,
         )
 
     return score, plot_similarity_score, year_diff, plot_similarity_status, explanation
