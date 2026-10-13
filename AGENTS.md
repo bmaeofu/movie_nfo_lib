@@ -85,6 +85,8 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
   ohne ihn wiederholt (`_REASONING_EFFORT_SUPPORTED`). Achtung: Reasoning **abschalten senkt die
   Treffsicherheit** bei Thinking-Modellen (gemma4:e4b: 0,9 → 0,5 auf einem passenden Paar) — für den
   Plot-Vergleich ist ein Instruct-Modell ohne Thinking die bessere Wahl.
+- `.plot.txt`-Berichte kennzeichnen gecachte NFO-Scores mit `Using plot similarity score stored in .nfo file from previous comparison` — auch wenn `print_score=False`; das bedeutet, dass in diesem Lauf kein neuer LLM-Aufruf nötig war.
+- Bei tatsächlich ausgeführtem Plotvergleich enthält der Header `Used Instance` und `Used Model`; `Used Model` ist das für die gewählte Instanz konfigurierte effektive Modell, nicht zwingend `DEEPMODEL`.
 - Globale mutable Caches (`UNAVAILABLE_MODELS_BY_CLIENT`, `VERIFIED_MODELS_BY_CLIENT`, `SMART_COMPARE_CACHE`, `active_client_key`) sind per `threading.RLock` geschützt. NIE neuen globalen mutable State ohne Lock anlegen.
 
 ### 3.1 Automatische Token-Erhöhung (NIE entfernen)

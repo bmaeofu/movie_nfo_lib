@@ -893,7 +893,7 @@ def has_meaningful_content(text, min_words=10):
 # Plot comparison file writer
 # ---------------------------------------------------------------------------
 
-def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, plot_nfo=None, plot_txt=None, similarity_score=None, explanation=None, score=None, txt_year=None, nfo_year=None, file_type=None, info_line=None, txt_country_list=None, txt_country_keys=None, log_meta_line=None, description_meta_line=None, used_instance=None):
+def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, plot_nfo=None, plot_txt=None, similarity_score=None, explanation=None, score=None, txt_year=None, nfo_year=None, file_type=None, info_line=None, txt_country_list=None, txt_country_keys=None, log_meta_line=None, description_meta_line=None, used_instance=None, used_model=None):
     """Write NFO/TXT plot comparison to <nfo>.plot.txt next to the NFO file."""
     if not base_path:
         return
@@ -901,10 +901,11 @@ def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, p
     similarity_text = ""
     year_diff = None
     inst_text = f" Used Instance: {used_instance}" if used_instance else ""
+    model_text = f" Used Model: {used_model}" if used_model else ""
     if FASTMODEL:
-        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Fast Model: " + (FASTMODEL or "") + " Deep Model: " + (DEEPMODEL or "") + inst_text + "\n"
+        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Fast Model: " + (FASTMODEL or "") + " Deep Model: " + (DEEPMODEL or "") + inst_text + model_text + "\n"
     else:
-        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Deep Model: " + (DEEPMODEL or "") + inst_text + "\n"
+        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Deep Model: " + (DEEPMODEL or "") + inst_text + model_text + "\n"
 
     if similarity_score is not None:
         try:
@@ -1525,6 +1526,7 @@ def compare_nfo_with_external(
         # Ungültiges Datumsformat, trotzdem verarbeiten
         pass
 
+    used_model = None
     explanation = "Plot similarity comparison not executed"
     plot_similarity_status = "not-run"
     if score < cfg.low_score_threshold and cfg.use_plot_similarity:
@@ -1536,8 +1538,7 @@ def compare_nfo_with_external(
                 print(msg)
                 outfile.write(msg + "\n")
                 log_file.write(msg + "\n")
-                explanation = "Using plot similarity score stored in .nfo file from previous comparison"
-
+            explanation = "Using plot similarity score stored in .nfo file from previous comparison"
             if plot_sim_score_last_updated is not None:
                 explanation = explanation + " dated " + plot_sim_score_last_updated
         else:
@@ -1578,6 +1579,7 @@ def compare_nfo_with_external(
                     if log_file:
                         log_file.write(inst_msg + "\n")
 
+                used_model = model_for_client(active_client_key, DEEPMODEL)
                 if isinstance(explanation, str):
                     if explanation.startswith("LLM error:"):
                         plot_similarity_status = explanation
@@ -1668,7 +1670,8 @@ def compare_nfo_with_external(
             txt_country_keys=txt_country_keys_arg,
             log_meta_line=log_meta_line_arg,
             description_meta_line=description_meta_line if "description_meta_line" in locals() else None,
-            used_instance=active_client_key,
+            used_model=used_model,
+            used_instance=active_client_key if used_model else None,
         )
 
     return score, plot_similarity_score, year_diff, plot_similarity_status, explanation

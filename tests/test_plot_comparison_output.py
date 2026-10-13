@@ -1,0 +1,68 @@
+"""Plot-comparison report accuracy for cached scores and fallback models."""
+from __future__ import annotations
+
+import io
+from datetime import date
+import xml.etree.ElementTree as ET
+
+from movie_metadata import llm
+from movie_metadata.config import RunConfig
+
+
+def _write_inputs(tmp_path, *, cached_score: bool) -> tuple[ET.Element, str]:
+    base = tmp_path / "La main du diable"
+    (tmp_path / "La main du diable.txt").write_text(
+        "Description=Une femme découvre un secret inquiétant et cherche à sauver sa famille.\n",
+        encoding="utf-8",
+    )
+    cached_tags = (
+        f"<plot_sim_score>0.9500</plot_sim_score><plot_sim_score_date>{date.today():%Y-%m-%d}</plot_sim_score_date>"
+        if cached_score
+        else ""
+    )
+    root = ET.fromstring(
+        "<movie><title>La main du diable</title><year>1943</year>"
+        "<plot>In 1942, a woman discovers a disturbing secret and struggles to protect her family.</plot>"
+        f"{cached_tags}</movie>"
+    )
+    return root, str(base)
+
+
+def _config() -> RunConfig:
+    return RunConfig(
+        use_plot_similarity=True,
+        low_score_threshold=1_000_000,
+        llm_candidate_min_score=0,
+        max_days_plot=30,
+        write_plot_comparison_data=True,
+    )
+
+
+def test_cached_score_report_explains_reuse_even_without_score_logging(tmp_path, monkeypatch):
+    root, base = _write_inputs(tmp_path, cached_score=True)
+
+    def unexpected_llm_call(*_args, **_kwargs):
+        raise AssertionError("A fresh LLM call is not expected for a current cached score")
+
+    monkeypatch.setattr(llm, "smart_compare_cached", unexpected_llm_call)
+    result = llm.compare_nfo_with_external(root, base, io.StringIO(), io.StringIO(), _config())
+
+    report = (tmp_path / "La main du diable.plot.txt").read_text(encoding="utf-8")
+    assert result[3] == "cached"
+    assert result[4] == f"Using plot similarity score stored in .nfo file from previous comparison dated {date.today():%Y-%m-%d}"
+    assert f"explanation:{result[4]}" in report
+    assert "Plot similarity comparison not executed" not in report
+
+
+def test_report_names_model_used_on_fallback_instance(tmp_path, monkeypatch):
+    root, base = _write_inputs(tmp_path, cached_score=False)
+    fallback_model = "gemma3:4b-it-q4_K_M"
+    monkeypatch.setattr(llm, "active_client_key", llm.FALLBACK)
+    monkeypatch.setitem(llm.CLIENTS[llm.FALLBACK], "model", fallback_model)
+    monkeypatch.setattr(llm, "smart_compare_cached", lambda *_args, **_kwargs: (0.95, "same plot"))
+
+    llm.compare_nfo_with_external(root, base, io.StringIO(), io.StringIO(), _config())
+
+    report = (tmp_path / "La main du diable.plot.txt").read_text(encoding="utf-8")
+    assert f"Used Instance: {llm.FALLBACK}" in report.splitlines()[0]
+    assert f"Used Model: {fallback_model}" in report.splitlines()[0]
