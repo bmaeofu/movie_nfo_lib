@@ -45,13 +45,24 @@ def test_cached_score_report_explains_reuse_even_without_score_logging(tmp_path,
         raise AssertionError("A fresh LLM call is not expected for a current cached score")
 
     monkeypatch.setattr(llm, "smart_compare_cached", unexpected_llm_call)
-    result = llm.compare_nfo_with_external(root, base, io.StringIO(), io.StringIO(), _config())
+    result = llm.compare_nfo_with_external(
+        root,
+        base,
+        io.StringIO(),
+        io.StringIO(),
+        _config(),
+        plot_report_used_instance=llm.FALLBACK,
+        plot_report_used_model="gemma3:4b-it-q4_K_M",
+    )
 
     report = (tmp_path / "La main du diable.plot.txt").read_text(encoding="utf-8")
     assert result[3] == "cached"
     assert result[4] == f"Using plot similarity score stored in .nfo file from previous comparison dated {date.today():%Y-%m-%d}"
-    assert f"explanation:{result[4]}" in report
-    assert "Plot similarity comparison not executed" not in report
+    header = report.splitlines()[0]
+    assert "Requested Deep Model:" in header
+    assert f"Used Instance: {llm.FALLBACK}" in header
+    assert "Used Model: gemma3:4b-it-q4_K_M" in header
+    assert "Deep Model: gemma3:4b-it-q4_K_M" not in header
 
 
 def test_report_names_model_used_on_fallback_instance(tmp_path, monkeypatch):

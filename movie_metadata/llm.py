@@ -903,9 +903,9 @@ def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, p
     inst_text = f" Used Instance: {used_instance}" if used_instance else ""
     model_text = f" Used Model: {used_model}" if used_model else ""
     if FASTMODEL:
-        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Fast Model: " + (FASTMODEL or "") + " Deep Model: " + (DEEPMODEL or "") + inst_text + model_text + "\n"
+        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Fast Model: " + (FASTMODEL or "") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + model_text + "\n"
     else:
-        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Deep Model: " + (DEEPMODEL or "") + inst_text + model_text + "\n"
+        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + model_text + "\n"
 
     if similarity_score is not None:
         try:
@@ -1054,6 +1054,8 @@ def compare_nfo_with_external(
     precomputed_plot_similarity_score=None,
     precomputed_plot_similarity_explanation=None,
     precomputed_plot_similarity_status: str | None = None,
+    plot_report_used_instance: str | None = None,
+    plot_report_used_model: str | None = None,
 ):
     """
     Vergleicht NFO mit externer Datei (.txt, .log, .mkv.log)
@@ -1670,8 +1672,8 @@ def compare_nfo_with_external(
             txt_country_keys=txt_country_keys_arg,
             log_meta_line=log_meta_line_arg,
             description_meta_line=description_meta_line if "description_meta_line" in locals() else None,
-            used_model=used_model,
-            used_instance=active_client_key if used_model else None,
+            used_model=used_model or plot_report_used_model,
+            used_instance=active_client_key if used_model else plot_report_used_instance,
         )
 
     return score, plot_similarity_score, year_diff, plot_similarity_status, explanation
