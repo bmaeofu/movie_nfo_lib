@@ -540,7 +540,7 @@ Score: <float>
 Explanation: <text>
 """
 
-DEEP_PROMPT_SCORE_ONLY_OLD = """
+DEEP_PROMPT_SCORE_ONLY = """
 You are an expert in movie plot analysis.
 
 Task:
@@ -563,7 +563,7 @@ Output requirements:
 - Maximum 30 tokens
 """
 
-DEEP_PROMPT_SCORE_ONLY = """
+DEEP_PROMPT_SCORE_ONLY_TEST_FAILED = """
 You compare movie plots by semantic story identity, not wording or detail level. Compare the central goal, distinctive event/conflict, and participants in both summaries. A name appearing in one summary while the other describes the same person or team as a group is NOT a
 contradiction. Missing character names are not evidence of different protagonists.
 
