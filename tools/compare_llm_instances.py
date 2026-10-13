@@ -47,6 +47,7 @@ def _force_instance(base_url: str, model: str | None) -> None:
     llm.UNAVAILABLE_MODELS_BY_CLIENT.clear()
     llm.SMART_COMPARE_CACHE.clear()
     llm.active_client_key = None
+    llm._active_client_model = None
 
 
 def _probe(base_url: str, model: str | None) -> tuple[bool, bool]:

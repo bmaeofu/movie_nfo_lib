@@ -17,12 +17,47 @@ def _isolierte_caches(monkeypatch):
     monkeypatch.setattr(llm, "VERIFIED_MODELS_BY_CLIENT", {})
     monkeypatch.setattr(llm, "UNAVAILABLE_MODELS_BY_CLIENT", {})
     monkeypatch.setattr(llm, "active_client_key", None)
+    monkeypatch.setattr(llm, "_active_client_model", None)
 
 
 def _setze_modelle(monkeypatch, preferred=None, fallback=None):
     monkeypatch.setitem(llm.CLIENTS[llm.PREFERRED], "model", preferred)
     monkeypatch.setitem(llm.CLIENTS[llm.FALLBACK], "model", fallback)
 
+
+def test_preflight_fallback_stays_selected_for_the_run(monkeypatch):
+    _setze_modelle(monkeypatch, preferred="modell-a", fallback="modell-b")
+    clients = {
+        llm.PREFERRED: object(),
+        llm.FALLBACK: object(),
+    }
+    for key, client in clients.items():
+        monkeypatch.setitem(llm.CLIENTS[key], "base_url", f"https://{key}")
+        monkeypatch.setitem(llm.CLIENTS[key], "client", client)
+
+    preferred_available = False
+    probes: list[str] = []
+
+    def probe(base_url, model=None, **_kwargs):
+        probes.append(base_url)
+        available = base_url.endswith(llm.FALLBACK) or preferred_available
+        return {
+            "instance_available": available,
+            "model_available": available,
+            "models": [model] if available else [],
+            "latency_s": 0.0,
+        }
+
+    monkeypatch.setattr(llm, "check_ollama_instance_and_model", probe)
+    assert llm.ensure_llm_preflight("rollen-modell") == llm.FALLBACK
+    probes_at_start = probes.copy()
+    assert llm.ensure_llm_preflight("rollen-modell") == llm.FALLBACK
+    assert probes == probes_at_start
+    preferred_available = True
+
+    assert llm.get_client_for_call("rollen-modell") == (clients[llm.FALLBACK], llm.FALLBACK)
+    assert llm.get_client_for_call("rollen-modell") == (clients[llm.FALLBACK], llm.FALLBACK)
+    assert probes == probes_at_start
 
 def test_model_for_client_prefers_instance_model(monkeypatch):
     _setze_modelle(monkeypatch, preferred="modell-a", fallback="modell-b")

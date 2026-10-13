@@ -71,9 +71,8 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
   (Antwort kann je Instanz abweichen). `describe_llm_models()` liefert `Instanz=Modell` für Logs.
 - Modelle: `DEEPMODEL` (env `OLLAMA_MODEL`) ist das angeforderte Rollen-Modell; `FASTMODEL` ist `None`
   (kein Fast-LLM-Call — der „FAST CHECK" in `smart_compare` ist nur eine Textlängenprüfung).
-- `get_client_for_call()` ist der einzige Einstieg für die Client-Wahl; probiert Preferred zuerst, fällt zurück, cached Verfügbarkeit.
-- `_llm_call_with_client_fallback()` umschließt jeden LLM-Aufruf mit Model-Not-Found-Erkennung und automatischem Fallback (innerhalb von `run_llm`).
-- `ensure_llm_preflight()` muss vor der Verarbeitung laufen, wenn Plot-Vergleich aktiv ist. NIE umgehen.
+- `get_client_for_call()` lazily selects the process's run client once; it does not re-probe or switch back to `PREFERRED` before each LLM request. `ensure_llm_preflight()` selects once before processing and is idempotent for that run/model. A failed LLM request may still trigger the existing one-call alternate-instance fallback.
+- `ensure_llm_preflight()` must run before processing when plot comparison is enabled. Never bypass it.
 - `LLM_TIMEOUT` (env `ADD_RATING_LLM_TIMEOUT`, Default `2.0`), `DEBUG_LLM_SELECTION` (env `ADD_RATING_DEBUG_LLM=1`).
 - `LLM_REASONING_EFFORT` (env `OLLAMA_REASONING_EFFORT`): steuert das Modell-Denken über die
   OpenAI-kompatible Schnittstelle. `none` schaltet Reasoning ab — bei Thinking-Modellen

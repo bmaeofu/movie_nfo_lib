@@ -123,8 +123,9 @@ client = CLIENTS[PREFERRED].get("client")
 if DEBUG_LLM_SELECTION:
     logging.basicConfig(level=logging.DEBUG)
 
-# active client key (one of PREFERRED/FALLBACK). Protected by _active_client_lock.
+# Active client and model are selected once per job/process.
 active_client_key: str | None = None
+_active_client_model: str | None = None
 #: Wird auf False gesetzt, wenn das Modell `reasoning_effort` ablehnt (HTTP 400).
 _REASONING_EFFORT_SUPPORTED: bool = True
 _active_client_lock: threading.RLock = threading.RLock()
@@ -362,58 +363,37 @@ def select_client(preferred_key: str = PREFERRED, fallback_key: str = FALLBACK, 
 
 
 def get_client_for_call(model: str | None = None, timeout: float = LLM_TIMEOUT):
-    """Return (OpenAI_client_obj, client_key). Ensures on-demand probe when using fallback.
-
-    Behavior:
-    - If `active_client_key` is None, select at import/start.
-    - If currently using FALLBACK, probe PREFERRED before each call and switch if available.
-    """
-    global active_client_key
+    """Return the client selected for this run, probing only on first selection."""
+    global active_client_key, _active_client_model
     with _active_client_lock:
-        if model is not None and active_client_key is not None:
-            if not is_instance_available(active_client_key, model, timeout=timeout):
-                active_client_key = None
-                if DEBUG_LLM_SELECTION:
-                    logging.debug(f"get_client_for_call: cleared active client because model={model} is not available there")
-        if active_client_key is None:
+        if active_client_key is None or _active_client_model != model:
             active_client_key = select_client(PREFERRED, FALLBACK, model=model, timeout=timeout)
+            _active_client_model = model
             if DEBUG_LLM_SELECTION:
-                logging.debug(f"get_client_for_call: initial active_client_key set to {active_client_key} for model={model}")
-        # If we currently use fallback, check preferred before each call
-        if active_client_key == FALLBACK:
-            try:
-                if is_instance_available(PREFERRED, model, timeout=timeout):
-                    active_client_key = PREFERRED
-                    if DEBUG_LLM_SELECTION:
-                        logging.debug(f"get_client_for_call: switched active_client_key to PREFERRED ({PREFERRED}) for model={model}")
-            except Exception:
-                pass
+                logging.debug(f"get_client_for_call: selected {active_client_key} for run model={model}")
         key = active_client_key
         if key is None:
             raise RuntimeError(f"No available LLM instance found for model {model!r}")
         if DEBUG_LLM_SELECTION:
-            logging.debug(f"get_client_for_call: returning client key={key} for model={model}")
+            logging.debug(f"get_client_for_call: returning run client key={key} for model={model}")
         return CLIENTS[key]["client"], key
 
 
 def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str:
-    """Ensure there is a running instance that can serve `model` before processing starts.
-
-    Returns the selected client key and updates `active_client_key`.
-    Raises RuntimeError when no suitable instance+model combination is available.
-    """
-    global active_client_key
+    """Select one available instance/model pair for the complete run."""
+    global active_client_key, _active_client_model
     with _active_client_lock:
+        if active_client_key is not None and _active_client_model == model:
+            return active_client_key
         selected = select_client(PREFERRED, FALLBACK, model=model, timeout=timeout)
         if selected is None:
-            raise RuntimeError(
-                f"No available LLM instance found for model {model!r}. "
-                f"Instance diagnostics: {describe_llm_instances(model, timeout=timeout)}"
-            )
+            raise RuntimeError(f"No available LLM instance found for model {model!r}")
         active_client_key = selected
+        _active_client_model = model
         if DEBUG_LLM_SELECTION:
-            logging.debug(f"ensure_llm_preflight: selected client {selected} for model={model}")
+            logging.debug(f"ensure_llm_preflight: selected client {selected} for run model={model}")
         return selected
+
 
 
 def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | None, call_fn, caller_name: str = ""):
@@ -453,12 +433,8 @@ def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | Non
             raise
 
 
-# Blocking start-time probe: determine active client quickly at import
-with _active_client_lock:
-    try:
-        active_client_key = select_client(PREFERRED, FALLBACK, model=None, timeout=LLM_TIMEOUT)
-    except Exception:
-        active_client_key = FALLBACK
+# Do not probe Ollama during module import. The CLI preflight selects the run client;
+# direct library callers select it lazily on their first LLM request.
 
 
 # ---------------------------------------------------------------------------
@@ -609,7 +585,7 @@ def extract_score_and_expl(text):
 def run_llm(model, system_prompt, prompt, max_tokens=400):
     global _REASONING_EFFORT_SUPPORTED
     t0 = time.perf_counter()
-    # get client (may perform on-demand probe if active client is fallback)
+    # Reuse the instance selected for this run; only actual request failures trigger fallback.
     client_obj, client_key = get_client_for_call(model=model, timeout=LLM_TIMEOUT)
     # Modell der gewählten Instanz verwenden (z. B. anderes Modell auf der Fallback-Instanz).
     effective_model = model_for_client(client_key, model) or model
@@ -718,7 +694,7 @@ def run_llm_with_retries(model, system_prompt, prompt, step=100, max_tokens_cap=
             current = int(current)
         except Exception:
             current = int(round(float(current)))
-        # determine client to be used (may perform on-demand probe)
+        # Read the run-selected instance for accurate model logging; do not probe again.
         try:
             _, call_client_key = get_client_for_call(model=model, timeout=LLM_TIMEOUT)
         except Exception:
