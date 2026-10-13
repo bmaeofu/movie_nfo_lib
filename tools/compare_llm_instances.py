@@ -55,11 +55,17 @@ def _probe(base_url: str, model: str | None) -> tuple[bool, bool]:
 
 
 def _cases(cases_dir: Path, limit: int | None) -> list[Path]:
-    """NFOs mit Plot, die eine Beschreibung daneben haben (.txt oder .log)."""
+    """NFOs mit Plot, die eine Beschreibung daneben haben (.txt oder .log).
+
+    Die Endung wird per String abgeschnitten, nicht mit ``Path.with_suffix()``:
+    bei Dateinamen mit Punkt (z. B. ``Dr. Sommerfeld - ...``) hält Path sonst
+    alles ab dem letzten Punkt für die Endung und die Beschreibung wird nicht
+    gefunden.
+    """
     found = []
     for nfo in sorted(cases_dir.glob("*.nfo")):
-        base = nfo.with_suffix("")
-        if not (base.with_suffix(".txt").exists() or base.with_suffix(".log").exists()):
+        base = cases_dir / nfo.name[: -len(".nfo")]
+        if not ((cases_dir / f"{base.name}.txt").exists() or (cases_dir / f"{base.name}.log").exists()):
             continue
         try:
             plot = (ET.parse(nfo).getroot().findtext("plot") or "").strip()
