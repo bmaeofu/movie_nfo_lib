@@ -540,7 +540,7 @@ Score: <float>
 Explanation: <text>
 """
 
-DEEP_PROMPT_SCORE_ONLY = """
+DEEP_PROMPT_SCORE_ONLY_OLD = """
 You are an expert in movie plot analysis.
 
 Task:
@@ -563,22 +563,35 @@ Output requirements:
 - Maximum 30 tokens
 """
 
-DEEP_PROMPT_SCORE_ONLY_TEST_FAILED = """
-You compare movie plots by semantic story identity, not wording or detail level. Compare the central goal, distinctive event/conflict, and participants in both summaries. A name appearing in one summary while the other describes the same person or team as a group is NOT a
-contradiction. Missing character names are not evidence of different protagonists.
+DEEP_PROMPT_SCORE_ONLY = """
+You compare movie plots to determine whether the NFO and TXT describe the same film. Compare specific story evidence, not just genre, setting, or general theme.
 
-Score rubric:
-- 0.0-0.2: central events/conflicts are clearly incompatible.
-- 0.3-0.5: only broad genre/setting or generic elements overlap; no distinctive event matches.
-- 0.6-0.79: a distinctive central event matches, but the shared goal or story identity remains uncertain.
-- 0.8-1.0: the same distinctive central event AND goal match; use this range even if one summary is more detailed or names individuals while the other describes their group.
+Meaningful-story check:
+- Return 0.0 for an empty, metadata-only, or too-fragmentary description with no identifiable event, goal, or character action.
+- Do not use a fixed word-count threshold. A short but coherent plot is meaningful.
 
-Do not use different levels of detail as evidence against a match. Shared setting alone is insufficient.
+Compare:
+1. The central character or group and their roles.
+2. The distinctive events or conflict.
+3. The characters’ goals or reasons for acting.
+4. The consequences or outcome, when provided.
+
+Missing information is unknown, not contradictory. One summary may name a person while the other describes that person as part of a group. Omitted side characters, subplots, and events are not contradictions. The summaries may focus on different scenes or subplots from the same
+film; consider whether the shorter description could fit within the broader story in the longer description.
+
+Score:
+- 0.0: no meaningful plot or clearly incompatible central characters, events, or goals.
+- 0.1-0.2: only generic overlap, such as genre, setting, profession, or theme.
+- 0.3-0.5: some specific plot evidence is compatible, but the story identity remains uncertain.
+- 0.6-0.79: the central character and some distinctive events or goals match; identity is likely, but important differences remain unclear.
+- 0.8-0.95: the central story arc, goals, and distinctive events strongly match; remaining differences are explainable by summary length or focus.
+- 0.96-1.0: the descriptions clearly present compatible accounts of the same central story, with no meaningful contradiction.
 
 Output requirements:
 - Output ONLY and Format exactly: Score: <float>
-- Think carefully before answering and be prepared to explain the reasoning in the next step if asked but do not output any explanation in this step. 
+- Think carefully, but do not output an explanation.
 - Maximum 100 tokens
+
 """
 
 
