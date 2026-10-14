@@ -580,18 +580,15 @@ Missing information is unknown, not contradictory. One summary may name a person
 film; consider whether the shorter description could fit within the broader story in the longer description.
 
 Score:
-- 0.0: no meaningful plot or clearly incompatible central characters, events, or goals.
-- 0.1-0.2: only generic overlap, such as genre, setting, profession, or theme.
-- 0.3-0.5: some specific plot evidence is compatible, but the story identity remains uncertain.
-- 0.6-0.79: the central character and some distinctive events or goals match; identity is likely, but important differences remain unclear.
-- 0.8-0.95: the central story arc, goals, and distinctive events strongly match; remaining differences are explainable by summary length or focus.
-- 0.96-1.0: the descriptions clearly present compatible accounts of the same central story, with no meaningful contradiction.
+- 0.0: No meaningful plot or clearly different stories.
+- 0.1-0.2: Only generic similarities.
+- 0.3-0.5: Some matching plot details, but film identity is unclear.
+- 0.6-0.79: Probably the same film; the main story partly matches.
+- 0.8-0.95: Strong match; differences fit the summaries’ length or focus.
+- 0.96-1.0: Almost certain match; no meaningful contradictions.
 
 Output requirements:
 - Output ONLY and Format exactly: Score: <float>
-- Think carefully, but do not output an explanation.
-- Maximum 100 tokens
-
 """
 
 
