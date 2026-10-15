@@ -484,60 +484,76 @@ Output format example:
 """
 
 FAST_PROMPT = """
-You are an expert in movie plot analysis.
+You are a precise semantic validator for a global movie database. 
+Your task is to determine whether two descriptions are about the EXACT SAME MOVIE, even if the wording, focus, detail level, or language (German vs. English) differ.
 
-Task:
-Determine if the NFO and TXT describe the SAME movie.
+Analyze the texts step-by-step using the following criteria:
+1. Core Plot & Conflict: What is the main storyline/inciting incident?
+2. Character Dynamics: Do the main characters, names, or roles match?
+3. Setting & Genre: Do the time period, location, and overall genre align?
 
-Step 1: Meaningful Story Check
-- A meaningful story must include more than 6 words and not only meta info (country/year) 
-    and at least one of:
-    - characters
-    - actions/events
-    - narrative progression
-
-Only do next step if both texts have meaningful story content otherwise return Score: 0.0,  Explanation: At least one text does not contain a meaningful plot description
-Step 2: Story Comparison (only if both texts are meaningful)
-- Focus on:
-    - characters
-    - events, conflicts and motivations
-
-- Be strict:
-    - different characters OR different main conflict/events -> low score
-    - if a character appears in both texts AND a key event matches, this is a strong signal that both texts describe the same movie (shared universe, prequel/sequel)
-    - Main characters AND a main conflict/event must match for a high score
-    - Completely different characters or conflicts -> low score (<=0.3)
-
-Output requirements:
-- Output ONLY: Score: <float>
-- Maximum 30 tokens
-- Do NOT output reasoning or explanation
-"""
-
-DEEP_PROMPT = """
-
-You are an expert in movie plot analysis.
-
-Task:
-Determine if the NFO and TXT describe the SAME movie.
-
-Step 1: Meaningful Story Check
-- If one text has no meaningful story (no characters, events, or narrative progression) or is very short (<6 words or only meta info like country/year):
-  Score: 0.0
-  Explanation: At least one text does not contain a meaningful plot description
-
-Step 2: Compare the two texts (only if both have meaningful story):
-- Focus on main characters, key events, story outcome
-- Be strict: different characters OR different main conflict → low score
-- Shared setting alone is not enough
-- However, if a character appears in both texts AND a key event matches, this is a strong signal that both texts describe the same movie (shared universe, prequel/sequel)
+Rules:
+- Ignore stylistic differences or if one text is much shorter than the other (treat the shorter one as a potential summary/subset of the longer one).
+- Translation variance: Keep in mind that German translations of titles or terms might differ from English originals.
 
 Output requirements:
 - Score: a float between 0.0 and 1.0
 - Explanation: concise reasoning (~100 tokens) explaining why you gave this score
+- Maximum 100 tokens
 - Format exactly:
 Score: <float>
 Explanation: <text>
+"""
+
+DEEP_PROMPT = FAST_PROMPT
+
+DEEP_PROMPT_SCORE_ONLY1 ="""
+You are a precise semantic validator for a global movie database. 
+Your task is to determine whether two descriptions are about the EXACT SAME MOVIE, even if the wording, focus, detail level, or language (German vs. English) differ.
+
+Analyze the texts step-by-step using the following criteria:
+1. Core Plot & Conflict: What is the main storyline/inciting incident?
+2. Character Dynamics: Do the main characters, names, or roles match?
+3. Setting & Genre: Do the time period, location, and overall genre align?
+
+Rules:
+- Ignore stylistic differences or if one text is much shorter than the other (treat the shorter one as a potential summary/subset of the longer one).
+- Translation variance: Keep in mind that German translations of titles or terms might differ from English originals.
+
+Output requirements:
+- no explanation or reasoning should be provided
+- Output ONLY and Format exactly: Score: <float>
+- Maximum 30 tokens
+"""
+DEEP_PROMPT_SCORE_ONLY ="""
+You are a precise semantic validator for a global movie database.
+Your task is to determine whether two descriptions are about the EXACT SAME MOVIE
+
+Analyze the texts using these criteria as evidence.
+
+1. Character Dynamics: Do the characters or roles match?
+2. Core Plot & Conflict: What is the main storyline or inciting incident?
+3. Setting: Do the time period, location align
+
+Calculate a score with score meaning:
+- 0.0: both texts describe different films.
+- 1.0: Strong, specific evidence that both descriptions refer to the exact same movie.
+- Intermediate values express uncertainty about exact movie identity. Shared genre, setting, or broad themes alone do not justify a score above 0.3
+
+Rules:
+1. Score 0.0 if either text has no identifiable central character, or if the central plots clearly conflict. If characters are missing, 0.0 means insufficient evidence, not proven different films.
+2. Otherwise, count matching central characters. A match needs the same name and a compatible role or action:
+   - 1 match: 0.8
+   - 2 matches: 0.9
+   - 3 or more matches: 1.0
+   Do not lower these scores because a short text omits extra details.
+3. If both texts have identifiable central characters but none match, use an intermediate score: 0.1–0.3 for broad similarities, 0.4–0.7 for partial, specific plot evidence.
+
+Output requirements:
+- Do not provide an explanation or reasoning.
+- Output ONLY in this exact format: Score: <float>
+- The score must be between 0.0 and 1.0
+- Maximum 30 tokens
 """
 
 DEEP_PROMPT_SCORE_ONLY_OLD = """
@@ -563,7 +579,7 @@ Output requirements:
 - Maximum 30 tokens
 """
 
-DEEP_PROMPT_SCORE_ONLY = """
+DEEP_PROMPT_SCORE_ONLY_WITH_SCORE_DESC = """
 You compare movie plots to determine whether the NFO and TXT describe the same film. Compare specific story evidence, not just genre, setting, or general theme.
 
 Meaningful-story check:
