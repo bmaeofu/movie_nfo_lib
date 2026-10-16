@@ -2,10 +2,12 @@
   "default_prompt": "llama3_q5",
   "models": {
     "llama3:8b-instruct-q5_K_M": "llama3_q5",
-    "llama3.1:8b-instruct-q3_K_L": "llama31_q3"
+    "llama3.1:8b-instruct-q3_K_L": "llama31_q3",
+    "maternion/spark-x2.5:4b": "spark_x2_5"
   },
   "prompt_files": {
     "llama3_q5": "prompts/llama3_q5.txt",
-    "llama31_q3": "prompts/llama31_q3.txt"
+    "llama31_q3": "prompts/llama31_q3.txt",
+    "spark_x2_5": "prompts/spark_x2_5.txt"
   }
 }

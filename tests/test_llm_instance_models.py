@@ -394,7 +394,9 @@ def test_deep_prompt_for_model_selects_model_specific_prompts():
 
     q3_prompt = llm._deep_prompt_for_model("llama3.1:8b-instruct-q3_K_L")
     assert "Identity check:" in q3_prompt
-    assert llm._deep_prompt_for_model("meta-llama-3.1-8b-instruct-q3kl:latest") == llm.DEEP_PROMPT_SCORE_ONLY
+    spark_prompt = llm._deep_prompt_for_model("maternion/spark-x2.5:4b")
+    assert "One match = 0.8; two matches = 0.9; three or more matches = 1.0" in spark_prompt
+    assert "Plot-only calibration examples:" in spark_prompt
     assert llm._deep_prompt_for_model("unconfigured-model:latest") == llm.DEEP_PROMPT_SCORE_ONLY
 
 
