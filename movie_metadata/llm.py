@@ -15,7 +15,8 @@ from datetime import datetime
 from functools import lru_cache
 from importlib.resources import files
 from pathlib import PurePosixPath
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
+from urllib.parse import urlsplit, urlunsplit
 from typing import Any, Callable
 
 import requests
@@ -26,6 +27,7 @@ from movie_metadata.config import (
     DEEPMODEL,
     FASTMODEL,
     LLM_REASONING_EFFORT,
+    OLLAMA_NUM_CTX,
     LLM_TIMEOUT,
     RunConfig,
     max_tokens_deep_expl,
@@ -217,13 +219,16 @@ def _verify_model_on_instance(client_key: str, model: str | None, timeout: float
     if client_obj is None:
         return False
     try:
-        client_obj.chat.completions.create(
-            model=model,
-            temperature=0,
-            max_tokens=1,
-            timeout=timeout,
-            messages=[{"role": "user", "content": "ping"}],
-        )
+        if OLLAMA_NUM_CTX is not None:
+            _native_ollama_chat(client_obj, model, None, "ping", 1, False, timeout=timeout)
+        else:
+            client_obj.chat.completions.create(
+                model=model,
+                temperature=0,
+                max_tokens=1,
+                timeout=timeout,
+                messages=[{"role": "user", "content": "ping"}],
+            )
         _mark_model_verified(client_key, model)
         return True
     except Exception as exc:
@@ -605,6 +610,64 @@ def extract_score_and_expl(text):
 # LLM execution
 # ---------------------------------------------------------------------------
 
+def _native_ollama_chat(
+    client_obj: Any,
+    model: str | None,
+    system_prompt: str | Callable[[str | None], str] | None,
+    prompt: str,
+    max_tokens: int,
+    use_reasoning_effort: bool,
+    timeout: float = 120,
+) -> Any:
+    base_url = str(getattr(client_obj, "base_url", "")).rstrip("/")
+    parsed_url = urlsplit(base_url)
+    path = parsed_url.path.rstrip("/")
+    if path.endswith("/v1"):
+        path = path[:-3]
+    chat_url = urlunsplit((parsed_url.scheme, parsed_url.netloc, f"{path}/api/chat", "", ""))
+    if not parsed_url.scheme or not parsed_url.netloc:
+        raise RuntimeError(f"Invalid Ollama base URL: {base_url!r}")
+
+    messages = []
+    if system_prompt is not None:
+        messages.append({"role": "system", "content": _resolve_system_prompt(system_prompt, model)})
+    messages.append({"role": "user", "content": prompt})
+    body: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "options": {
+            "temperature": 0,
+            "num_predict": max_tokens,
+            "num_ctx": OLLAMA_NUM_CTX,
+        },
+    }
+    if use_reasoning_effort and LLM_REASONING_EFFORT:
+        body["think"] = False if LLM_REASONING_EFFORT == "none" else LLM_REASONING_EFFORT
+
+    response = requests.post(chat_url, json=body, timeout=timeout)
+    if not response.ok:
+        raise RuntimeError(f"Ollama /api/chat HTTP {response.status_code}: {response.text}")
+    result = response.json()
+    message = result.get("message")
+    if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+        raise RuntimeError("Ollama /api/chat response has no message content")
+
+    eval_tokens = int(result.get("eval_count") or 0)
+    finish_reason = result.get("done_reason")
+    if not isinstance(finish_reason, str):
+        finish_reason = "length" if eval_tokens >= max_tokens else ("stop" if result.get("done") else None)
+    tokens_used = int(result.get("prompt_eval_count") or 0) + eval_tokens
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=message["content"]),
+                finish_reason=finish_reason,
+            )
+        ],
+        usage=SimpleNamespace(total_tokens=tokens_used),
+    )
+
 def run_llm(
     model,
     system_prompt: str | Callable[[str | None], str],
@@ -619,14 +682,20 @@ def run_llm(
     effective_model = model_for_client(client_key, model) or model
 
     def _call(use_reasoning_effort: bool):
-        extra = {}
-        if use_reasoning_effort and LLM_REASONING_EFFORT and _REASONING_EFFORT_SUPPORTED:
-            extra["reasoning_effort"] = LLM_REASONING_EFFORT
-        return _llm_call_with_client_fallback(
-            client_obj,
-            client_key,
-            effective_model,
-            lambda c, m: c.chat.completions.create(
+        if OLLAMA_NUM_CTX is not None:
+            call_fn = lambda c, m: _native_ollama_chat(
+                c,
+                m,
+                system_prompt,
+                prompt,
+                max_tokens,
+                use_reasoning_effort and _REASONING_EFFORT_SUPPORTED,
+            )
+        else:
+            extra = {}
+            if use_reasoning_effort and LLM_REASONING_EFFORT and _REASONING_EFFORT_SUPPORTED:
+                extra["reasoning_effort"] = LLM_REASONING_EFFORT
+            call_fn = lambda c, m: c.chat.completions.create(
                 model=m,
                 temperature=0,
                 max_tokens=max_tokens,
@@ -635,7 +704,12 @@ def run_llm(
                     {"role": "user", "content": prompt},
                 ],
                 **extra,
-            ),
+            )
+        return _llm_call_with_client_fallback(
+            client_obj,
+            client_key,
+            effective_model,
+            call_fn,
             caller_name="run_llm",
         )
 

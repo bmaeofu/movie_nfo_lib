@@ -20,6 +20,7 @@ def _isolierte_caches(monkeypatch):
     monkeypatch.setattr(llm, "UNAVAILABLE_MODELS_BY_CLIENT", {})
     monkeypatch.setattr(llm, "active_client_key", None)
     monkeypatch.setattr(llm, "_active_client_model", None)
+    monkeypatch.setattr(llm, "OLLAMA_NUM_CTX", None, raising=False)
 
 
 def _setze_modelle(monkeypatch, preferred=None, fallback=None):
@@ -240,6 +241,153 @@ def test_other_errors_are_not_retried(monkeypatch):
     assert len(fake.kwargs) == 1
     assert llm._REASONING_EFFORT_SUPPORTED is True
 
+def test_run_llm_uses_native_context_options_when_configured(monkeypatch):
+    client = SimpleNamespace(base_url="http://primary:11434/v1/")
+    monkeypatch.setitem(llm.CLIENTS[llm.PREFERRED], "model", None)
+    monkeypatch.setattr(llm, "OLLAMA_NUM_CTX", 2048, raising=False)
+    monkeypatch.setattr(llm, "LLM_REASONING_EFFORT", "none")
+    monkeypatch.setattr(llm, "_REASONING_EFFORT_SUPPORTED", True)
+    monkeypatch.setattr(llm, "get_client_for_call", lambda model=None, timeout=None: (client, llm.PREFERRED))
+    monkeypatch.setattr(llm, "is_instance_available", lambda *a, **k: False)
+    calls = []
+
+    class _Response:
+        ok = True
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json():
+            return {
+                "message": {"content": "Score: 0.9"},
+                "done_reason": "stop",
+                "prompt_eval_count": 28,
+                "eval_count": 4,
+            }
+
+    def post(url, json, timeout):
+        calls.append((url, json, timeout))
+        return _Response()
+
+    monkeypatch.setattr(llm.requests, "post", post)
+
+    content, finish, tokens, _elapsed, used_model = llm.run_llm(
+        "llama3.1:8b-instruct-q3_K_L", "system prompt", "user prompt", max_tokens=30
+    )
+
+    assert (content, finish, tokens, used_model) == (
+        "Score: 0.9",
+        "stop",
+        32,
+        "llama3.1:8b-instruct-q3_K_L",
+    )
+    assert len(calls) == 1
+    url, body, _timeout = calls[0]
+    assert url == "http://primary:11434/api/chat"
+    assert body["model"] == "llama3.1:8b-instruct-q3_K_L"
+    assert body["messages"] == [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "user prompt"},
+    ]
+    assert body["options"] == {"temperature": 0, "num_predict": 30, "num_ctx": 2048}
+    assert body["think"] is False
+
+def test_native_context_is_kept_when_request_falls_back(monkeypatch):
+    preferred = SimpleNamespace(base_url="http://primary:11434/v1/")
+    fallback = SimpleNamespace(base_url="http://fallback:11435/v1/")
+    monkeypatch.setitem(llm.CLIENTS[llm.PREFERRED], "client", preferred)
+    monkeypatch.setitem(llm.CLIENTS[llm.PREFERRED], "model", "preferred-model")
+    monkeypatch.setitem(llm.CLIENTS[llm.FALLBACK], "client", fallback)
+    monkeypatch.setitem(llm.CLIENTS[llm.FALLBACK], "model", "fallback-model")
+    monkeypatch.setattr(llm, "OLLAMA_NUM_CTX", 2048, raising=False)
+    monkeypatch.setattr(llm, "LLM_REASONING_EFFORT", None)
+    monkeypatch.setattr(llm, "get_client_for_call", lambda model=None, timeout=None: (preferred, llm.PREFERRED))
+    monkeypatch.setattr(llm, "is_instance_available", lambda *a, **k: True)
+    calls = []
+
+    class _Response:
+        def __init__(self, ok, status_code, text, payload=None):
+            self.ok = ok
+            self.status_code = status_code
+            self.text = text
+            self.payload = payload
+
+        def json(self):
+            return self.payload
+
+    def post(url, json, timeout):
+        calls.append((url, json))
+        if "primary" in url:
+            return _Response(False, 404, "model not found")
+        return _Response(
+            True,
+            200,
+            "",
+            {
+                "message": {"content": "Score: 0.8"},
+                "done_reason": "stop",
+                "prompt_eval_count": 10,
+                "eval_count": 3,
+            },
+        )
+
+    monkeypatch.setattr(llm.requests, "post", post)
+
+    content, finish, _tokens, _elapsed, _model = llm.run_llm("requested-model", "sys", "prompt", max_tokens=20)
+
+    assert (content, finish) == ("Score: 0.8", "stop")
+    assert [(url, body["model"], body["options"]["num_ctx"]) for url, body in calls] == [
+        ("http://primary:11434/api/chat", "preferred-model", 2048),
+        ("http://fallback:11435/api/chat", "fallback-model", 2048),
+    ]
+
+
+def test_native_chat_marks_token_limit_as_length_without_done_reason(monkeypatch):
+    client = SimpleNamespace(base_url="http://primary:11434/v1/")
+    payload = {
+        "message": {"content": "partial"},
+        "done": True,
+        "prompt_eval_count": 10,
+        "eval_count": 3,
+    }
+    response = SimpleNamespace(ok=True, status_code=200, text="", json=lambda: payload)
+    monkeypatch.setattr(llm, "OLLAMA_NUM_CTX", 2048, raising=False)
+    monkeypatch.setattr(llm.requests, "post", lambda url, json, timeout: response)
+
+    result = llm._native_ollama_chat(client, "model", "system", "prompt", 3, False)
+
+    assert result.choices[0].finish_reason == "length"
+    assert result.usage.total_tokens == 13
+
+def test_model_verification_uses_native_context_when_configured(monkeypatch):
+    client = SimpleNamespace(base_url="http://primary:11434/v1/")
+    monkeypatch.setitem(llm.CLIENTS[llm.PREFERRED], "client", client)
+    monkeypatch.setattr(llm, "OLLAMA_NUM_CTX", 2048, raising=False)
+    calls = []
+
+    class _Response:
+        ok = True
+        status_code = 200
+        text = ""
+
+        @staticmethod
+        def json():
+            return {"message": {"content": ""}, "done": True, "done_reason": "stop"}
+
+    def post(url, json, timeout):
+        calls.append((url, json, timeout))
+        return _Response()
+
+    monkeypatch.setattr(llm.requests, "post", post)
+
+    assert llm._verify_model_on_instance(llm.PREFERRED, "test-model", timeout=0.25)
+    assert len(calls) == 1
+    url, body, timeout = calls[0]
+    assert url == "http://primary:11434/api/chat"
+    assert body["model"] == "test-model"
+    assert body["messages"] == [{"role": "user", "content": "ping"}]
+    assert body["options"] == {"temperature": 0, "num_predict": 1, "num_ctx": 2048}
+    assert timeout == 0.25
 
 def test_deep_prompt_for_model_selects_model_specific_prompts():
     assert llm._deep_prompt_for_model("llama3:8b-instruct-q5_K_M") == llm.DEEP_PROMPT_SCORE_ONLY

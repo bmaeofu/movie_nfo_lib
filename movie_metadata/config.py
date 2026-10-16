@@ -40,6 +40,18 @@ if LLM_REASONING_EFFORT is not None and LLM_REASONING_EFFORT not in _ALLOWED_REA
     )
     LLM_REASONING_EFFORT = None
 
+# Optional native Ollama API context length; unset keeps the server default.
+_ollama_num_ctx_raw = (os.environ.get("OLLAMA_NUM_CTX", "") or "").strip()
+if _ollama_num_ctx_raw:
+    try:
+        OLLAMA_NUM_CTX: int | None = int(_ollama_num_ctx_raw)
+    except ValueError as exc:
+        raise ValueError("OLLAMA_NUM_CTX must be a positive integer") from exc
+    if OLLAMA_NUM_CTX <= 0:
+        raise ValueError("OLLAMA_NUM_CTX must be a positive integer")
+else:
+    OLLAMA_NUM_CTX = None
+
 # FASTMODEL = "llama3:8b-instruct-q4_0"
 FASTMODEL: str | None = None
 DEEPMODEL: str | None = os.environ.get("OLLAMA_MODEL", "") or None
