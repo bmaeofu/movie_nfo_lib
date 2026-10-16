@@ -14,6 +14,8 @@ movie_metadata.egg-info/SOURCES.txt
 movie_metadata.egg-info/dependency_links.txt
 movie_metadata.egg-info/requires.txt
 movie_metadata.egg-info/top_level.txt
+movie_metadata/prompts/llama31_q3.txt
+movie_metadata/prompts/llama3_q5.txt
 tests/test_apis.py
 tests/test_candidates.py
 tests/test_candidates_filename_only.py

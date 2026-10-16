@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from functools import lru_cache
 from importlib.resources import files
+from pathlib import PurePosixPath
 from types import MappingProxyType
 from typing import Any, Callable
 
@@ -521,15 +522,36 @@ def _load_score_prompt_config() -> tuple[str, Mapping[str, str], Mapping[str, st
         raise ValueError("llm_prompts.json must contain a JSON object")
 
     default_prompt = config.get("default_prompt")
-    prompts = config.get("prompts")
+    prompt_files = config.get("prompt_files")
     models = config.get("models")
     if not isinstance(default_prompt, str):
         raise ValueError("llm_prompts.json default_prompt must be a prompt key")
-    if not isinstance(prompts, dict) or any(
-        not isinstance(key, str) or not isinstance(value, str) or not value.strip()
-        for key, value in prompts.items()
-    ):
-        raise ValueError("llm_prompts.json prompts must map string keys to non-empty prompt text")
+    if not isinstance(prompt_files, dict):
+        raise ValueError("llm_prompts.json prompt_files must map keys to text-file paths")
+
+    prompts: dict[str, str] = {}
+    for prompt_id, prompt_file in prompt_files.items():
+        if not isinstance(prompt_id, str) or not isinstance(prompt_file, str):
+            raise ValueError("llm_prompts.json prompt_files entries must be strings")
+        path = PurePosixPath(prompt_file)
+        if (
+            path.is_absolute()
+            or len(path.parts) != 2
+            or path.parts[0] != "prompts"
+            or "\\" in prompt_file
+            or path.suffix != ".txt"
+        ):
+            raise ValueError(f"llm_prompts.json has an invalid prompt-file path: {prompt_file!r}")
+        prompt_text = (
+            files("movie_metadata")
+            .joinpath(*path.parts)
+            .read_text(encoding="utf-8")
+            .rstrip("\r\n")
+        )
+        if not prompt_text.strip():
+            raise ValueError(f"Prompt file {prompt_file!r} must not be empty")
+        prompts[prompt_id] = prompt_text
+
     if default_prompt not in prompts:
         raise ValueError(f"llm_prompts.json default_prompt {default_prompt!r} is not defined")
     if not isinstance(models, dict):

@@ -253,17 +253,22 @@ def test_deep_prompt_for_model_selects_model_specific_prompts():
 def test_deep_prompt_selection_comes_from_packaged_json():
     config_path = files("movie_metadata").joinpath("llm_prompts.json")
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    prompts = config["prompts"]
+    prompt_files = config["prompt_files"]
+    prompts = {
+        prompt_key: files("movie_metadata")
+        .joinpath(*prompt_path.split("/"))
+        .read_text(encoding="utf-8")
+        .rstrip("\r\n")
+        for prompt_key, prompt_path in prompt_files.items()
+    }
+    assert all("\n" in prompt_text and "\\n" not in prompt_text for prompt_text in prompts.values())
     assert "meta-llama-3.1-8b-instruct-q3kl:latest" not in config["models"]
 
     assert llm.DEEP_PROMPT_SCORE_ONLY == prompts[config["default_prompt"]]
     for model, prompt_key in config["models"].items():
         assert llm._deep_prompt_for_model(model) == prompts[prompt_key]
 
-    assert (
-        llm._deep_prompt_for_model("unconfigured-model:latest")
-        == prompts[config["default_prompt"]]
-    )
+    assert llm._deep_prompt_for_model("unconfigured-model:latest") == prompts[config["default_prompt"]]
 
 
 def test_smart_compare_uses_fallback_models_prompt_after_request_fallback(monkeypatch):
