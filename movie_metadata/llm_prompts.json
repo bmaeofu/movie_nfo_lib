@@ -2,8 +2,7 @@
   "default_prompt": "llama3_q5",
   "models": {
     "llama3:8b-instruct-q5_K_M": "llama3_q5",
-    "llama3.1:8b-instruct-q3_K_L": "llama31_q3",
-    "meta-llama-3.1-8b-instruct-q3kl:latest": "llama31_q3"
+    "llama3.1:8b-instruct-q3_K_L": "llama31_q3"
   },
   "prompts": {
     "llama3_q5": "You are a precise semantic validator for a global movie database.\nYour task is to determine whether two descriptions are about the EXACT SAME MOVIE\n\nAnalyze the texts using these criteria as evidence.\n\n1. Character Dynamics: Do the characters or roles match?\n2. Core Plot & Conflict: What is the main storyline or inciting incident?\n3. Setting: Do the time period, location align\n\nCalculate a score with score meaning:\n- 0.0: both texts describe different films.\n- 1.0: Strong, specific evidence that both descriptions refer to the exact same movie.\n- Intermediate values express uncertainty about exact movie identity. Shared genre, setting, or broad themes alone do not justify a score above 0.3\n\nRules:\n1. Score 0.0 if either text has no identifiable central character, or if the central plots clearly conflict. If characters are missing, 0.0 means insufficient evidence, not proven different films.\n2. Otherwise, count matching central characters. A match needs the same name and a compatible role or action:\n   - 1 match: 0.8\n   - 2 matches: 0.9\n   - 3 or more matches: 1.0\n   Do not lower these scores because a short text omits extra details.\n3. If both texts have identifiable central characters but none match, use an intermediate score: 0.1–0.3 for broad similarities, 0.4–0.7 for partial, specific plot evidence.\n\nOutput requirements:\n- Do not provide an explanation or reasoning.\n- Output ONLY in this exact format: Score: <float>\n- The score must be between 0.0 and 1.0\n- Maximum 30 tokens",

@@ -246,7 +246,7 @@ def test_deep_prompt_for_model_selects_model_specific_prompts():
 
     q3_prompt = llm._deep_prompt_for_model("llama3.1:8b-instruct-q3_K_L")
     assert "Identity check:" in q3_prompt
-    assert llm._deep_prompt_for_model("meta-llama-3.1-8b-instruct-q3kl:latest") == q3_prompt
+    assert llm._deep_prompt_for_model("meta-llama-3.1-8b-instruct-q3kl:latest") == llm.DEEP_PROMPT_SCORE_ONLY
     assert llm._deep_prompt_for_model("unconfigured-model:latest") == llm.DEEP_PROMPT_SCORE_ONLY
 
 
@@ -254,6 +254,7 @@ def test_deep_prompt_selection_comes_from_packaged_json():
     config_path = files("movie_metadata").joinpath("llm_prompts.json")
     config = json.loads(config_path.read_text(encoding="utf-8"))
     prompts = config["prompts"]
+    assert "meta-llama-3.1-8b-instruct-q3kl:latest" not in config["models"]
 
     assert llm.DEEP_PROMPT_SCORE_ONLY == prompts[config["default_prompt"]]
     for model, prompt_key in config["models"].items():
