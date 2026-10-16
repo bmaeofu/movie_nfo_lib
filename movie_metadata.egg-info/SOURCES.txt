@@ -4,6 +4,7 @@ movie_metadata/apis.py
 movie_metadata/candidates.py
 movie_metadata/config.py
 movie_metadata/llm.py
+movie_metadata/llm_prompts.json
 movie_metadata/metadata.py
 movie_metadata/nfo_template.nfo
 movie_metadata/nfo_xml.py
@@ -13,8 +14,14 @@ movie_metadata.egg-info/SOURCES.txt
 movie_metadata.egg-info/dependency_links.txt
 movie_metadata.egg-info/requires.txt
 movie_metadata.egg-info/top_level.txt
+tests/test_apis.py
+tests/test_candidates.py
+tests/test_candidates_filename_only.py
 tests/test_config.py
 tests/test_land_und_jahr_check.py
+tests/test_llm_instance_models.py
+tests/test_llm_retries.py
 tests/test_metadata.py
 tests/test_nfo_xml.py
+tests/test_plot_comparison_output.py
 tests/test_text_utils.py

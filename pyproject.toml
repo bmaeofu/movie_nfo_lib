@@ -19,4 +19,4 @@ dependencies = [
 packages = ["movie_metadata"]
 
 [tool.setuptools.package-data]
-movie_metadata = ["nfo_template.nfo"]
+movie_metadata = ["nfo_template.nfo", "llm_prompts.json"]

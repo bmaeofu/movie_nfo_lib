@@ -4,13 +4,17 @@ Extracted from add_rating.py on add_rating_mod branch.
 """
 
 import hashlib
-import logging
+import json
 import os
 import re
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from datetime import datetime
+from functools import lru_cache
+from importlib.resources import files
+from types import MappingProxyType
 from typing import Any, Callable
 
 import requests
@@ -507,134 +511,58 @@ Explanation: <text>
 
 DEEP_PROMPT = FAST_PROMPT
 
-_DEEP_PROMPT_SCORE_ONLY_Q3_BASE = """
-You are a precise semantic validator for a global movie database. 
-Your task is to determine whether two descriptions are about the EXACT SAME MOVIE, even if the wording, focus, detail level, or language (German vs. English) differ.
 
-Analyze the texts step-by-step using the following criteria:
-1. Core Plot & Conflict: What is the main storyline/inciting incident?
-2. Character Dynamics: Do the main characters, names, or roles match?
-3. Setting & Genre: Do the time period, location, and overall genre align?
+@lru_cache(maxsize=1)
+def _load_score_prompt_config() -> tuple[str, Mapping[str, str], Mapping[str, str]]:
+    config = json.loads(
+        files("movie_metadata").joinpath("llm_prompts.json").read_text(encoding="utf-8")
+    )
+    if not isinstance(config, dict):
+        raise ValueError("llm_prompts.json must contain a JSON object")
 
-Rules:
-- Ignore stylistic differences or if one text is much shorter than the other (treat the shorter one as a potential summary/subset of the longer one).
-- Translation variance: Keep in mind that German translations of titles or terms might differ from English originals.
+    default_prompt = config.get("default_prompt")
+    prompts = config.get("prompts")
+    models = config.get("models")
+    if not isinstance(default_prompt, str):
+        raise ValueError("llm_prompts.json default_prompt must be a prompt key")
+    if not isinstance(prompts, dict) or any(
+        not isinstance(key, str) or not isinstance(value, str) or not value.strip()
+        for key, value in prompts.items()
+    ):
+        raise ValueError("llm_prompts.json prompts must map string keys to non-empty prompt text")
+    if default_prompt not in prompts:
+        raise ValueError(f"llm_prompts.json default_prompt {default_prompt!r} is not defined")
+    if not isinstance(models, dict):
+        raise ValueError("llm_prompts.json models must map model names to prompt keys")
 
-Output requirements:
-- no explanation or reasoning should be provided
-- Output ONLY and Format exactly: Score: <float>
-- Maximum 30 tokens
-"""
-DEEP_PROMPT_SCORE_ONLY ="""
-You are a precise semantic validator for a global movie database.
-Your task is to determine whether two descriptions are about the EXACT SAME MOVIE
+    model_prompt_ids: dict[str, str] = {}
+    for model, prompt_id in models.items():
+        normalized_model = _normalize_model_name(model) if isinstance(model, str) else ""
+        if not normalized_model or not isinstance(prompt_id, str) or prompt_id not in prompts:
+            raise ValueError(f"llm_prompts.json has an invalid model prompt mapping: {model!r}")
+        model_prompt_ids[normalized_model] = prompt_id
 
-Analyze the texts using these criteria as evidence.
+    return (
+        default_prompt,
+        MappingProxyType(prompts),
+        MappingProxyType(model_prompt_ids),
+    )
 
-1. Character Dynamics: Do the characters or roles match?
-2. Core Plot & Conflict: What is the main storyline or inciting incident?
-3. Setting: Do the time period, location align
 
-Calculate a score with score meaning:
-- 0.0: both texts describe different films.
-- 1.0: Strong, specific evidence that both descriptions refer to the exact same movie.
-- Intermediate values express uncertainty about exact movie identity. Shared genre, setting, or broad themes alone do not justify a score above 0.3
-
-Rules:
-1. Score 0.0 if either text has no identifiable central character, or if the central plots clearly conflict. If characters are missing, 0.0 means insufficient evidence, not proven different films.
-2. Otherwise, count matching central characters. A match needs the same name and a compatible role or action:
-   - 1 match: 0.8
-   - 2 matches: 0.9
-   - 3 or more matches: 1.0
-   Do not lower these scores because a short text omits extra details.
-3. If both texts have identifiable central characters but none match, use an intermediate score: 0.1–0.3 for broad similarities, 0.4–0.7 for partial, specific plot evidence.
-
-Output requirements:
-- Do not provide an explanation or reasoning.
-- Output ONLY in this exact format: Score: <float>
-- The score must be between 0.0 and 1.0
-- Maximum 30 tokens
-"""
-
-DEEP_PROMPT_SCORE_ONLY_Q3 = _DEEP_PROMPT_SCORE_ONLY_Q3_BASE.replace(
-    "\nOutput requirements:",
-    """
-Identity check:
-- Before assigning 0.8 or higher, require a distinctive shared anchor explicitly supported by both texts: either the same named central character with a compatible role, or a uniquely matching plot event/relationship. Do not infer details that one text does not state.
-- Shared setting, profession, genre, family situation, or broad theme alone must not raise the score above 0.3.
-
-Output requirements:""",
-    1,
-)
-
-_DEEP_PROMPT_Q3_MODELS = frozenset({
-    "llama3.1:8b-instruct-q3_k_l",
-    "meta-llama-3.1-8b-instruct-q3kl:latest",
-})
+_DEFAULT_SCORE_PROMPT, _SCORE_PROMPTS, _PROMPT_ID_BY_MODEL = _load_score_prompt_config()
+DEEP_PROMPT_SCORE_ONLY = _SCORE_PROMPTS[_DEFAULT_SCORE_PROMPT]
 
 
 def _deep_prompt_for_model(model: str | None) -> str:
-    """Choose the score-only prompt validated for the effective Ollama model."""
-    if _normalize_model_name(model) in _DEEP_PROMPT_Q3_MODELS:
-        return DEEP_PROMPT_SCORE_ONLY_Q3
-    return DEEP_PROMPT_SCORE_ONLY
+    """Choose the score-only prompt configured for the effective Ollama model."""
+    prompt_id = _PROMPT_ID_BY_MODEL.get(_normalize_model_name(model), _DEFAULT_SCORE_PROMPT)
+    return _SCORE_PROMPTS[prompt_id]
 
 
 def _resolve_system_prompt(
     system_prompt: str | Callable[[str | None], str], model: str | None
 ) -> str:
     return system_prompt(model) if callable(system_prompt) else system_prompt
-
-DEEP_PROMPT_SCORE_ONLY_OLD = """
-You are an expert in movie plot analysis.
-
-Task:
-Determine if the NFO and TXT describe the SAME movie.
-
-Step 1: Meaningful Story Check
-- If one text has no meaningful story (no characters, events, or narrative progression) or is very short (<6 words or only meta info like country/year):
-  Score: 0.0
-  Explanation: At least one text does not contain a meaningful plot description
-
-Step 2: Compare the two texts (only if both have meaningful story):
-- Focus on main characters, key events, story outcome
-- Be strict: different characters OR different main conflict/events → low score
-- Shared setting alone is not enough
-- However, if a character appears in both texts AND a key event matches, this is a strong signal that both texts describe the same movie (shared universe, prequel/sequel)
-
-Output requirements:
-- Output ONLY and Format exactly: Score: <float>
-- Think carefully before answering and be prepared to explain the reasoning in the next step if asked but do not output any explanation in this step. 
-- Maximum 30 tokens
-"""
-
-DEEP_PROMPT_SCORE_ONLY_WITH_SCORE_DESC = """
-You compare movie plots to determine whether the NFO and TXT describe the same film. Compare specific story evidence, not just genre, setting, or general theme.
-
-Meaningful-story check:
-- Return 0.0 for an empty, metadata-only, or too-fragmentary description with no identifiable event, goal, or character action.
-- Do not use a fixed word-count threshold. A short but coherent plot is meaningful.
-
-Compare:
-1. The central character or group and their roles.
-2. The distinctive events or conflict.
-3. The characters’ goals or reasons for acting.
-4. The consequences or outcome, when provided.
-
-Missing information is unknown, not contradictory. One summary may name a person while the other describes that person as part of a group. Omitted side characters, subplots, and events are not contradictions. The summaries may focus on different scenes or subplots from the same
-film; consider whether the shorter description could fit within the broader story in the longer description.
-
-Score:
-- 0.0: No meaningful plot or clearly different stories.
-- 0.1-0.2: Only generic similarities.
-- 0.3-0.5: Some matching plot details, but film identity is unclear.
-- 0.6-0.79: Probably the same film; the main story partly matches.
-- 0.8-0.95: Strong match; differences fit the summaries’ length or focus.
-- 0.96-1.0: Almost certain match; no meaningful contradictions.
-
-Output requirements:
-- Output ONLY and Format exactly: Score: <float>
-"""
 
 
 # ---------------------------------------------------------------------------

@@ -4,6 +4,8 @@ Jede Ollama-Instanz kann ein eigenes Modell hosten: `ollama_instance` nutzt
 `OLLAMA_MODEL`, `fallback_ollama_instance` optional `OLLAMA_MODEL_FALLBACK`.
 Ohne Instanzmodell gilt weiterhin das angeforderte Rollen-Modell.
 """
+import json
+from importlib.resources import files
 from types import SimpleNamespace
 
 import pytest
@@ -246,6 +248,21 @@ def test_deep_prompt_for_model_selects_model_specific_prompts():
     assert "Identity check:" in q3_prompt
     assert llm._deep_prompt_for_model("meta-llama-3.1-8b-instruct-q3kl:latest") == q3_prompt
     assert llm._deep_prompt_for_model("unconfigured-model:latest") == llm.DEEP_PROMPT_SCORE_ONLY
+
+
+def test_deep_prompt_selection_comes_from_packaged_json():
+    config_path = files("movie_metadata").joinpath("llm_prompts.json")
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    prompts = config["prompts"]
+
+    assert llm.DEEP_PROMPT_SCORE_ONLY == prompts[config["default_prompt"]]
+    for model, prompt_key in config["models"].items():
+        assert llm._deep_prompt_for_model(model) == prompts[prompt_key]
+
+    assert (
+        llm._deep_prompt_for_model("unconfigured-model:latest")
+        == prompts[config["default_prompt"]]
+    )
 
 
 def test_smart_compare_uses_fallback_models_prompt_after_request_fallback(monkeypatch):
