@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 import requests
 from openai import OpenAI
@@ -507,7 +507,7 @@ Explanation: <text>
 
 DEEP_PROMPT = FAST_PROMPT
 
-DEEP_PROMPT_SCORE_ONLY1 ="""
+_DEEP_PROMPT_SCORE_ONLY_Q3_BASE = """
 You are a precise semantic validator for a global movie database. 
 Your task is to determine whether two descriptions are about the EXACT SAME MOVIE, even if the wording, focus, detail level, or language (German vs. English) differ.
 
@@ -555,6 +555,35 @@ Output requirements:
 - The score must be between 0.0 and 1.0
 - Maximum 30 tokens
 """
+
+DEEP_PROMPT_SCORE_ONLY_Q3 = _DEEP_PROMPT_SCORE_ONLY_Q3_BASE.replace(
+    "\nOutput requirements:",
+    """
+Identity check:
+- Before assigning 0.8 or higher, require a distinctive shared anchor explicitly supported by both texts: either the same named central character with a compatible role, or a uniquely matching plot event/relationship. Do not infer details that one text does not state.
+- Shared setting, profession, genre, family situation, or broad theme alone must not raise the score above 0.3.
+
+Output requirements:""",
+    1,
+)
+
+_DEEP_PROMPT_Q3_MODELS = frozenset({
+    "llama3.1:8b-instruct-q3_k_l",
+    "meta-llama-3.1-8b-instruct-q3kl:latest",
+})
+
+
+def _deep_prompt_for_model(model: str | None) -> str:
+    """Choose the score-only prompt validated for the effective Ollama model."""
+    if _normalize_model_name(model) in _DEEP_PROMPT_Q3_MODELS:
+        return DEEP_PROMPT_SCORE_ONLY_Q3
+    return DEEP_PROMPT_SCORE_ONLY
+
+
+def _resolve_system_prompt(
+    system_prompt: str | Callable[[str | None], str], model: str | None
+) -> str:
+    return system_prompt(model) if callable(system_prompt) else system_prompt
 
 DEEP_PROMPT_SCORE_ONLY_OLD = """
 You are an expert in movie plot analysis.
@@ -626,7 +655,12 @@ def extract_score_and_expl(text):
 # LLM execution
 # ---------------------------------------------------------------------------
 
-def run_llm(model, system_prompt, prompt, max_tokens=400):
+def run_llm(
+    model,
+    system_prompt: str | Callable[[str | None], str],
+    prompt,
+    max_tokens=400,
+):
     global _REASONING_EFFORT_SUPPORTED
     t0 = time.perf_counter()
     # Reuse the instance selected for this run; only actual request failures trigger fallback.
@@ -647,7 +681,7 @@ def run_llm(model, system_prompt, prompt, max_tokens=400):
                 temperature=0,
                 max_tokens=max_tokens,
                 messages=[
-                    {"role": "system", "content": system_prompt},
+                    {"role": "system", "content": _resolve_system_prompt(system_prompt, m)},
                     {"role": "user", "content": prompt},
                 ],
                 **extra,
@@ -713,7 +747,15 @@ def run_llm(model, system_prompt, prompt, max_tokens=400):
     return content, finish_reason, (tokens_used or 0), elapsed, effective_model
 
 
-def run_llm_with_retries(model, system_prompt, prompt, step=100, max_tokens_cap=2000, max_tokens_deep=100, cfg: RunConfig | None = None):
+def run_llm_with_retries(
+    model,
+    system_prompt: str | Callable[[str | None], str],
+    prompt,
+    step=100,
+    max_tokens_cap=2000,
+    max_tokens_deep=100,
+    cfg: RunConfig | None = None,
+):
     """Call `run_llm` and if the model response is cut off (finish_reason == 'length'),
     retry with increased token limit until the response is not truncated or the cap
     is reached. Returns tuple (raw_content, finish_reason, tokens_used).
@@ -790,6 +832,11 @@ def run_llm_with_retries(model, system_prompt, prompt, step=100, max_tokens_cap=
 # ---------------------------------------------------------------------------
 
 def smart_compare(nfo, txt, cfg: RunConfig | None = None):
+    """Compare plot descriptions using the system prompt for the effective model.
+
+    Prompt resolution happens for each actual request, so request-level fallback
+    uses the alternate model's prompt as well.
+    """
     prompt = f"""
     NFO:
     {nfo}
@@ -810,7 +857,7 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
         t_start_deep = time.perf_counter()
         raw_deep, finish_reason_deep, used_tokens = run_llm_with_retries(
             DEEPMODEL,
-            DEEP_PROMPT_SCORE_ONLY,
+            _deep_prompt_for_model,
             prompt,
             step=100,
             max_tokens_cap=max(1000, int(getattr(cfg, "max_tokens_deep", max_tokens_deep_expl) or max_tokens_deep_expl) * 2),
@@ -844,7 +891,14 @@ def _smart_compare_cache_key(nfo: str | None, txt: str | None, cfg: RunConfig | 
     txt_text = txt or ""
     nfo_hash = hashlib.sha256(nfo_text.encode("utf-8", errors="surrogatepass")).hexdigest()
     txt_hash = hashlib.sha256(txt_text.encode("utf-8", errors="surrogatepass")).hexdigest()
-    prompt_hash = hashlib.sha256(DEEP_PROMPT_SCORE_ONLY.encode("utf-8")).hexdigest()
+    prompt_hash = hashlib.sha256(
+        "\0".join(
+            (
+                _deep_prompt_for_model(model_for_client(PREFERRED, DEEPMODEL)),
+                _deep_prompt_for_model(model_for_client(FALLBACK, DEEPMODEL)),
+            )
+        ).encode("utf-8")
+    ).hexdigest()
     return (
         DEEPMODEL,
         model_for_client(PREFERRED, DEEPMODEL),

@@ -72,6 +72,13 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
 - Modelle: `DEEPMODEL` (env `OLLAMA_MODEL`) ist das angeforderte Rollen-Modell; `FASTMODEL` ist `None`
   (kein Fast-LLM-Call — der „FAST CHECK" in `smart_compare` ist nur eine Textlängenprüfung).
 - `get_client_for_call()` lazily selects the process's run client once; it does not re-probe or switch back to `PREFERRED` before each LLM request. `ensure_llm_preflight()` selects once before processing and is idempotent for that run/model. A failed LLM request may still trigger the existing one-call alternate-instance fallback.
+- **Modellabhängige Plot-Prompts:** `_deep_prompt_for_model()` maps the tested Q5
+  model `llama3:8b-instruct-q5_K_M` to `DEEP_PROMPT_SCORE_ONLY`; the Q3-K-L aliases
+  use `DEEP_PROMPT_SCORE_ONLY_Q3`. Prompt resolution uses the model passed to each
+  actual request, so request-level fallback receives that alternate model's prompt.
+  Unknown models retain the default prompt. `_smart_compare_cache_key()` hashes
+  both configured prompt variants. Regression tests live in
+  `tests/test_llm_instance_models.py`.
 - `ensure_llm_preflight()` must run before processing when plot comparison is enabled. Never bypass it.
 - `LLM_TIMEOUT` (env `ADD_RATING_LLM_TIMEOUT`, Default `2.0`), `DEBUG_LLM_SELECTION` (env `ADD_RATING_DEBUG_LLM=1`).
 - `LLM_REASONING_EFFORT` (env `OLLAMA_REASONING_EFFORT`): steuert das Modell-Denken über die

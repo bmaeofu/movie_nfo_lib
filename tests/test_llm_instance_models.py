@@ -237,3 +237,49 @@ def test_other_errors_are_not_retried(monkeypatch):
     assert finish.startswith("error:")
     assert len(fake.kwargs) == 1
     assert llm._REASONING_EFFORT_SUPPORTED is True
+
+
+def test_deep_prompt_for_model_selects_model_specific_prompts():
+    assert llm._deep_prompt_for_model("llama3:8b-instruct-q5_K_M") == llm.DEEP_PROMPT_SCORE_ONLY
+
+    q3_prompt = llm._deep_prompt_for_model("llama3.1:8b-instruct-q3_K_L")
+    assert "Identity check:" in q3_prompt
+    assert llm._deep_prompt_for_model("meta-llama-3.1-8b-instruct-q3kl:latest") == q3_prompt
+    assert llm._deep_prompt_for_model("unconfigured-model:latest") == llm.DEEP_PROMPT_SCORE_ONLY
+
+
+def test_smart_compare_uses_fallback_models_prompt_after_request_fallback(monkeypatch):
+    from movie_metadata.config import RunConfig
+
+    preferred_model = "llama3:8b-instruct-q5_K_M"
+    fallback_model = "llama3.1:8b-instruct-q3_K_L"
+    _setze_modelle(monkeypatch, preferred=preferred_model, fallback=fallback_model)
+    monkeypatch.setattr(llm, "active_client_key", None)
+    monkeypatch.setattr(llm, "_active_client_model", None)
+    monkeypatch.setattr(llm, "LLM_REASONING_EFFORT", None)
+    monkeypatch.setattr(llm, "_REASONING_EFFORT_SUPPORTED", True)
+
+    class _FailingClient:
+        def __init__(self):
+            def create(**_kwargs):
+                raise RuntimeError("connection reset")
+
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+    preferred_client = _FailingClient()
+    fallback_client = _FakeClient()
+    monkeypatch.setitem(llm.CLIENTS[llm.PREFERRED], "client", preferred_client)
+    monkeypatch.setitem(llm.CLIENTS[llm.FALLBACK], "client", fallback_client)
+    monkeypatch.setattr(llm, "get_client_for_call", lambda model=None, timeout=None: (preferred_client, llm.PREFERRED))
+    monkeypatch.setattr(llm, "is_instance_available", lambda client_key, *_args, **_kwargs: client_key == llm.FALLBACK)
+
+    score, _explanation = llm.smart_compare(
+        "The central character faces a specific conflict and takes several actions in this detailed NFO description.",
+        "The text describes a different character and events in its own central storyline with more details.",
+        RunConfig(max_tokens_deep=30),
+    )
+
+    assert score == 0.9
+    assert fallback_client.kwargs[0]["model"] == fallback_model
+    assert fallback_client.kwargs[0]["messages"][0]["content"] == llm._deep_prompt_for_model(fallback_model)
+    assert "Identity check:" in fallback_client.kwargs[0]["messages"][0]["content"]
