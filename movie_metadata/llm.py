@@ -390,9 +390,11 @@ def get_client_for_call(model: str | None = None, timeout: float = LLM_TIMEOUT):
 
 
 def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str:
-    """Select one available instance/model pair for the complete run."""
+    """Select an available run instance and validate prompts for both instances."""
     global active_client_key, _active_client_model
     with _active_client_lock:
+        for client_key in (PREFERRED, FALLBACK):
+            _deep_prompt_for_model(model_for_client(client_key, model))
         if active_client_key is not None and _active_client_model == model:
             return active_client_key
         selected = select_client(PREFERRED, FALLBACK, model=model, timeout=timeout)
@@ -521,8 +523,14 @@ DEEP_PROMPT = FAST_PROMPT
 class PromptConfigurationError(RuntimeError):
     """Raised when the selected model has no specific or default prompt."""
 
+
 @lru_cache(maxsize=1)
-def _load_score_prompt_config() -> tuple[str | None, Mapping[str, str], Mapping[str, str], tuple[tuple[str, str], ...]]:
+def _load_score_prompt_config() -> tuple[
+    str | None,
+    Mapping[str, str],
+    Mapping[str, str],
+    tuple[tuple[str, str], ...],
+]:
     config = json.loads(
         files("movie_metadata").joinpath("llm_prompts.json").read_text(encoding="utf-8")
     )
@@ -591,11 +599,15 @@ def _load_score_prompt_config() -> tuple[str | None, Mapping[str, str], Mapping[
 
 
 _DEFAULT_SCORE_PROMPT, _SCORE_PROMPTS, _PROMPT_ID_BY_MODEL, _PROMPT_PREFIXES = _load_score_prompt_config()
-DEEP_PROMPT_SCORE_ONLY = _SCORE_PROMPTS[_DEFAULT_SCORE_PROMPT]
+DEEP_PROMPT_SCORE_ONLY = (
+    _SCORE_PROMPTS[_DEFAULT_SCORE_PROMPT]
+    if _DEFAULT_SCORE_PROMPT is not None
+    else None
+)
 
 
 def _deep_prompt_for_model(model: str | None) -> str:
-    """Choose the score-only prompt for an exact model or its longest configured prefix."""
+    """Resolve exact, longest-prefix, then default prompt; raise if none is configured."""
     normalized_model = _normalize_model_name(model)
     prompt_id = _PROMPT_ID_BY_MODEL.get(normalized_model)
     if prompt_id is None:
@@ -604,7 +616,15 @@ def _deep_prompt_for_model(model: str | None) -> str:
             key=lambda item: len(item[0]),
             default=None,
         )
-        prompt_id = match[1] if match is not None else _DEFAULT_SCORE_PROMPT
+        if match is not None:
+            prompt_id = match[1]
+        elif _DEFAULT_SCORE_PROMPT is not None:
+            prompt_id = _DEFAULT_SCORE_PROMPT
+        else:
+            raise PromptConfigurationError(
+                f"No score prompt is configured for model {model!r}; add an exact or prefix "
+                "mapping in llm_prompts.json or configure a default_prompt"
+            )
     return _SCORE_PROMPTS[prompt_id]
 
 
@@ -702,6 +722,8 @@ def run_llm(
     client_obj, client_key = get_client_for_call(model=model, timeout=LLM_TIMEOUT)
     # Modell der gewählten Instanz verwenden (z. B. anderes Modell auf der Fallback-Instanz).
     effective_model = model_for_client(client_key, model) or model
+    if system_prompt is _deep_prompt_for_model:
+        _deep_prompt_for_model(effective_model)
 
     def _call(use_reasoning_effort: bool):
         if OLLAMA_NUM_CTX is not None:
@@ -737,6 +759,8 @@ def run_llm(
 
     try:
         response = _call(use_reasoning_effort=True)
+    except PromptConfigurationError:
+        raise
     except Exception as e:
         # Nicht-Thinking-Modelle (z. B. llama3:8b-instruct) lehnen `reasoning_effort`
         # mit HTTP 400 ab. Dann den Parameter global abschalten und einmal ohne ihn
@@ -749,6 +773,8 @@ def run_llm(
             )
             try:
                 response = _call(use_reasoning_effort=False)
+            except PromptConfigurationError:
+                raise
             except Exception as e2:
                 elapsed = time.perf_counter() - t0
                 return "", f"error: {type(e2).__name__}: {e2}", 0, elapsed, effective_model
@@ -911,6 +937,8 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
         )
         t_elapsed_deep = time.perf_counter() - t_start_deep
         deep_score, explanation = extract_score_and_expl(raw_deep)
+    except PromptConfigurationError:
+        raise
     except Exception as e:
         return 0.0, f"LLM error: {e}"
 

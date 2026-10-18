@@ -7,7 +7,11 @@ from dataclasses import replace
 
 from movie_metadata.apis import fetch_tmdb_bundle, search_tmdb_by_title
 from movie_metadata.config import RunConfig
-from movie_metadata.llm import compare_nfo_with_external, smart_compare_cached
+from movie_metadata.llm import (
+    PromptConfigurationError,
+    compare_nfo_with_external,
+    smart_compare_cached,
+)
 from movie_metadata.nfo_xml import build_nfo_root_from_tmdb_detail
 from movie_metadata.text_utils import has_min_words, normalize_title, similarity
 
@@ -351,6 +355,8 @@ def find_matching_candidate_with_year_fallback(
                                     plot_sim_score, plot_expl = smart_compare_cached(
                                         cand_plot, txt_description, cfg
                                     )
+                                except PromptConfigurationError:
+                                    raise
                                 except Exception as e:
                                     plot_sim_score = None
                                     plot_expl = f"LLM error: {e}"
