@@ -1,5 +1,5 @@
 {
-  "default_prompt": "llama3_q5",
+  "default_prompt": "",
   "models": {
     "llama3:8b-instruct-q5*": "llama3_q5",
     "llama3.1:8b-instruct-q3*": "llama31_q3",
