@@ -519,7 +519,7 @@ DEEP_PROMPT = FAST_PROMPT
 
 
 @lru_cache(maxsize=1)
-def _load_score_prompt_config() -> tuple[str, Mapping[str, str], Mapping[str, str]]:
+def _load_score_prompt_config() -> tuple[str, Mapping[str, str], Mapping[str, str], tuple[tuple[str, str], ...]]:
     config = json.loads(
         files("movie_metadata").joinpath("llm_prompts.json").read_text(encoding="utf-8")
     )
@@ -563,26 +563,41 @@ def _load_score_prompt_config() -> tuple[str, Mapping[str, str], Mapping[str, st
         raise ValueError("llm_prompts.json models must map model names to prompt keys")
 
     model_prompt_ids: dict[str, str] = {}
+    model_prefixes: list[tuple[str, str]] = []
     for model, prompt_id in models.items():
         normalized_model = _normalize_model_name(model) if isinstance(model, str) else ""
         if not normalized_model or not isinstance(prompt_id, str) or prompt_id not in prompts:
             raise ValueError(f"llm_prompts.json has an invalid model prompt mapping: {model!r}")
-        model_prompt_ids[normalized_model] = prompt_id
+        if "*" in normalized_model:
+            if not normalized_model.endswith("*") or normalized_model.count("*") != 1 or len(normalized_model) == 1:
+                raise ValueError(f"llm_prompts.json has an invalid model prefix mapping: {model!r}")
+            model_prefixes.append((normalized_model[:-1], prompt_id))
+        else:
+            model_prompt_ids[normalized_model] = prompt_id
 
     return (
         default_prompt,
         MappingProxyType(prompts),
         MappingProxyType(model_prompt_ids),
+        tuple(model_prefixes),
     )
 
 
-_DEFAULT_SCORE_PROMPT, _SCORE_PROMPTS, _PROMPT_ID_BY_MODEL = _load_score_prompt_config()
+_DEFAULT_SCORE_PROMPT, _SCORE_PROMPTS, _PROMPT_ID_BY_MODEL, _PROMPT_PREFIXES = _load_score_prompt_config()
 DEEP_PROMPT_SCORE_ONLY = _SCORE_PROMPTS[_DEFAULT_SCORE_PROMPT]
 
 
 def _deep_prompt_for_model(model: str | None) -> str:
-    """Choose the score-only prompt configured for the effective Ollama model."""
-    prompt_id = _PROMPT_ID_BY_MODEL.get(_normalize_model_name(model), _DEFAULT_SCORE_PROMPT)
+    """Choose the score-only prompt for an exact model or its longest configured prefix."""
+    normalized_model = _normalize_model_name(model)
+    prompt_id = _PROMPT_ID_BY_MODEL.get(normalized_model)
+    if prompt_id is None:
+        match = max(
+            (item for item in _PROMPT_PREFIXES if normalized_model.startswith(item[0])),
+            key=lambda item: len(item[0]),
+            default=None,
+        )
+        prompt_id = match[1] if match is not None else _DEFAULT_SCORE_PROMPT
     return _SCORE_PROMPTS[prompt_id]
 
 

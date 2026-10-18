@@ -399,6 +399,25 @@ def test_deep_prompt_for_model_selects_model_specific_prompts():
     assert "Plot-only calibration examples:" in spark_prompt
     assert llm._deep_prompt_for_model("unconfigured-model:latest") == llm.DEEP_PROMPT_SCORE_ONLY
 
+def test_deep_prompt_for_model_matches_configured_prefix():
+    spark_prompt = llm._deep_prompt_for_model("maternion/spark-x2.5:4b")
+    assert llm._deep_prompt_for_model("spark-x2.5-4b-ctx8k-temp0") == spark_prompt
+    assert llm._deep_prompt_for_model("Spark-X2.5-4B-custom:latest") == spark_prompt
+    assert llm._deep_prompt_for_model("other-spark-x2.5-4b-custom") == llm.DEEP_PROMPT_SCORE_ONLY
+
+
+def test_deep_prompt_prefix_resolution_uses_exact_then_longest_prefix(monkeypatch):
+    monkeypatch.setattr(llm, "_PROMPT_ID_BY_MODEL", {"vendor-spark-exact": "llama31_q3"})
+    monkeypatch.setattr(
+        llm,
+        "_PROMPT_PREFIXES",
+        (("vendor-", "spark_x2_5"), ("vendor-spark-", "llama31_q3")),
+    )
+
+    assert "Identity check:" in llm._deep_prompt_for_model("vendor-spark-exact")
+    assert "Identity check:" in llm._deep_prompt_for_model("vendor-spark-other")
+    assert "Plot-only calibration examples:" in llm._deep_prompt_for_model("vendor-other")
+
 
 def test_deep_prompt_selection_comes_from_packaged_json():
     config_path = files("movie_metadata").joinpath("llm_prompts.json")
