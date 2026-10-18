@@ -1,0 +1,129 @@
+name: Open consumer PRs for library releases
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      library_ref:
+        description: Existing movie_nfo_lib release tag to propose, e.g. v1.0.77
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bump-consumer-refs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out movie_nfo_lib
+        uses: actions/checkout@v6
+
+      - name: Validate library release ref
+        id: release
+        env:
+          REQUESTED_LIBRARY_REF: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.library_ref || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REQUESTED_LIBRARY_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid library release ref: $REQUESTED_LIBRARY_REF" >&2
+            exit 1
+          fi
+          if ! git ls-remote --exit-code origin "refs/tags/${REQUESTED_LIBRARY_REF}" >/dev/null; then
+            echo "Library tag does not exist: $REQUESTED_LIBRARY_REF" >&2
+            exit 1
+          fi
+          echo "library_ref=$REQUESTED_LIBRARY_REF" >> "$GITHUB_OUTPUT"
+
+      - name: Create scoped GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_BUMPER_APP_ID }}
+          private-key: ${{ secrets.RELEASE_BUMPER_PRIVATE_KEY }}
+          owner: bmaeofu
+          repositories: |
+            add_rating-ui
+            movie-scraper-ui
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check out add_rating-ui
+        uses: actions/checkout@v6
+        with:
+          repository: bmaeofu/add_rating-ui
+          ref: main
+          path: add_rating-ui
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Check out movie-scraper-ui
+        uses: actions/checkout@v6
+        with:
+          repository: bmaeofu/movie-scraper-ui
+          ref: main
+          path: movie-scraper-ui
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Update pinned library refs
+        env:
+          LIBRARY_REF: ${{ steps.release.outputs.library_ref }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          library_ref = os.environ["LIBRARY_REF"]
+          pattern = re.compile(r"(?m)^ARG MOVIE_NFO_LIB_REF=[^\r\n]*$")
+
+          for dockerfile in (
+              Path("add_rating-ui/Dockerfile"),
+              Path("movie-scraper-ui/Dockerfile"),
+          ):
+              contents = dockerfile.read_text(encoding="utf-8")
+              updated, count = pattern.subn(
+                  f"ARG MOVIE_NFO_LIB_REF={library_ref}", contents
+              )
+              if count != 1:
+                  raise RuntimeError(
+                      f"Expected one MOVIE_NFO_LIB_REF in {dockerfile}; found {count}"
+                  )
+              dockerfile.write_text(updated, encoding="utf-8", newline="")
+          PY
+
+      - name: Open add_rating-ui version PR
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          path: add_rating-ui
+          base: main
+          branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}
+          delete-branch: true
+          add-paths: Dockerfile
+          commit-message: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
+          title: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
+          body: |
+            Updates `MOVIE_NFO_LIB_REF` to `${{ steps.release.outputs.library_ref }}`.
+
+            Triggered by the corresponding release tag in `movie_nfo_lib`.
+
+      - name: Open movie-scraper-ui version PR
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          path: movie-scraper-ui
+          base: main
+          branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}
+          delete-branch: true
+          add-paths: Dockerfile
+          commit-message: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
+          title: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
+          body: |
+            Updates `MOVIE_NFO_LIB_REF` to `${{ steps.release.outputs.library_ref }}`.
+
+            Triggered by the corresponding release tag in `movie_nfo_lib`.
