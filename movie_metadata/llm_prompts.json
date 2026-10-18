@@ -3,7 +3,7 @@
   "models": {
     "llama3:8b-instruct-q5*": "llama3_q5",
     "llama3.1:8b-instruct-q3*": "llama31_q3",
-    "maternion/spark-x2.5:4b": "spark_x2_5",
+    "maternion/spark-x2.5:4b*": "spark_x2_5",
     "spark-x2.5-4b*": "spark_x2_5"
   },
   "prompt_files": {
