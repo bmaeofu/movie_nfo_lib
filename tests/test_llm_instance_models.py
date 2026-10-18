@@ -390,21 +390,23 @@ def test_model_verification_uses_native_context_when_configured(monkeypatch):
     assert timeout == 0.25
 
 def test_deep_prompt_for_model_selects_model_specific_prompts():
-    assert llm._deep_prompt_for_model("llama3:8b-instruct-q5_K_M") == llm.DEEP_PROMPT_SCORE_ONLY
+    llama3_prompt = llm._deep_prompt_for_model("llama3:8b-instruct-q5_K_M")
+    assert llama3_prompt == llm._SCORE_PROMPTS["llama3_q5"]
 
     q3_prompt = llm._deep_prompt_for_model("llama3.1:8b-instruct-q3_K_L")
     assert "Identity check:" in q3_prompt
     spark_prompt = llm._deep_prompt_for_model("maternion/spark-x2.5:4b")
     assert "One match = 0.8; two matches = 0.9; three or more matches = 1.0" in spark_prompt
     assert "Plot-only calibration examples:" in spark_prompt
-    assert llm._deep_prompt_for_model("unconfigured-model:latest") == llm.DEEP_PROMPT_SCORE_ONLY
+    with pytest.raises(llm.PromptConfigurationError, match="no prompt is configured"):
+        llm._deep_prompt_for_model("unconfigured-model:latest")
 
 def test_deep_prompt_for_model_matches_configured_prefix():
     spark_prompt = llm._deep_prompt_for_model("maternion/spark-x2.5:4b")
     assert llm._deep_prompt_for_model("spark-x2.5-4b-ctx8k-temp0") == spark_prompt
     assert llm._deep_prompt_for_model("Spark-X2.5-4B-custom:latest") == spark_prompt
-    assert llm._deep_prompt_for_model("other-spark-x2.5-4b-custom") == llm.DEEP_PROMPT_SCORE_ONLY
-
+    with pytest.raises(llm.PromptConfigurationError, match="no prompt is configured"):
+        llm._deep_prompt_for_model("other-spark-x2.5-4b-custom")
 
 def test_deep_prompt_prefix_resolution_uses_exact_then_longest_prefix(monkeypatch):
     monkeypatch.setattr(llm, "_PROMPT_ID_BY_MODEL", {"vendor-spark-exact": "llama31_q3"})
@@ -433,11 +435,72 @@ def test_deep_prompt_selection_comes_from_packaged_json():
     assert all("\n" in prompt_text and "\\n" not in prompt_text for prompt_text in prompts.values())
     assert "meta-llama-3.1-8b-instruct-q3kl:latest" not in config["models"]
 
-    assert llm.DEEP_PROMPT_SCORE_ONLY == prompts[config["default_prompt"]]
+    default_prompt = config.get("default_prompt") or None
+    assert llm.DEEP_PROMPT_SCORE_ONLY == (prompts[default_prompt] if default_prompt else None)
     for model, prompt_key in config["models"].items():
         assert llm._deep_prompt_for_model(model) == prompts[prompt_key]
 
-    assert llm._deep_prompt_for_model("unconfigured-model:latest") == prompts[config["default_prompt"]]
+    if default_prompt:
+        assert llm._deep_prompt_for_model("unconfigured-model:latest") == prompts[default_prompt]
+    else:
+        with pytest.raises(llm.PromptConfigurationError, match="no prompt is configured"):
+            llm._deep_prompt_for_model("unconfigured-model:latest")
+
+def test_prompt_config_allows_missing_default(tmp_path, monkeypatch):
+    (tmp_path / "prompts").mkdir()
+    (tmp_path / "prompts" / "mapped.txt").write_text("Mapped model prompt", encoding="utf-8")
+    (tmp_path / "llm_prompts.json").write_text(
+        json.dumps({
+            "models": {"known-model*": "mapped"},
+            "prompt_files": {"mapped": "prompts/mapped.txt"},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(llm, "files", lambda _package: tmp_path)
+    llm._load_score_prompt_config.cache_clear()
+    try:
+        default_prompt, prompts, exact, prefixes = llm._load_score_prompt_config()
+        assert default_prompt is None
+        assert prompts["mapped"] == "Mapped model prompt"
+        assert exact == {}
+        assert prefixes == (("known-model", "mapped"),)
+    finally:
+        llm._load_score_prompt_config.cache_clear()
+
+
+def test_missing_default_raises_for_unmapped_model_but_keeps_mapped_prompts(monkeypatch):
+    monkeypatch.setattr(llm, "_DEFAULT_SCORE_PROMPT", None)
+    monkeypatch.setattr(llm, "_PROMPT_ID_BY_MODEL", {"known-model": "spark_x2_5"})
+    monkeypatch.setattr(llm, "_PROMPT_PREFIXES", (("known-family-", "llama31_q3"),))
+
+    assert "Score hints:" in llm._deep_prompt_for_model("known-model")
+    assert "Identity check:" in llm._deep_prompt_for_model("known-family-v2")
+    with pytest.raises(llm.PromptConfigurationError, match="no prompt is configured"):
+        llm._deep_prompt_for_model("unmapped-model")
+
+
+def test_preflight_aborts_when_selected_model_has_no_prompt(monkeypatch):
+    monkeypatch.setattr(llm, "_DEFAULT_SCORE_PROMPT", None)
+    monkeypatch.setattr(llm, "_PROMPT_ID_BY_MODEL", {})
+    monkeypatch.setattr(llm, "_PROMPT_PREFIXES", ())
+    monkeypatch.setattr(llm, "select_client", lambda *_args, **_kwargs: llm.PREFERRED)
+
+    with pytest.raises(llm.PromptConfigurationError, match="unmapped-model"):
+        llm.ensure_llm_preflight("unmapped-model")
+    assert llm.active_client_key is None
+
+
+def test_smart_compare_does_not_convert_missing_prompt_to_zero_score(monkeypatch):
+    monkeypatch.setattr(llm, "_DEFAULT_SCORE_PROMPT", None)
+    monkeypatch.setattr(llm, "_PROMPT_ID_BY_MODEL", {})
+    monkeypatch.setattr(llm, "_PROMPT_PREFIXES", ())
+
+    def _resolve_prompt(model, *_args, **_kwargs):
+        return llm._deep_prompt_for_model(model)
+
+    monkeypatch.setattr(llm, "run_llm_with_retries", _resolve_prompt)
+    with pytest.raises(llm.PromptConfigurationError, match="no prompt is configured"):
+        llm.smart_compare("A plot with enough meaningful words about a character.", "Another plot with enough meaningful words about a character.")
 
 
 def test_smart_compare_uses_fallback_models_prompt_after_request_fallback(monkeypatch):

@@ -518,8 +518,11 @@ Explanation: <text>
 DEEP_PROMPT = FAST_PROMPT
 
 
+class PromptConfigurationError(RuntimeError):
+    """Raised when the selected model has no specific or default prompt."""
+
 @lru_cache(maxsize=1)
-def _load_score_prompt_config() -> tuple[str, Mapping[str, str], Mapping[str, str], tuple[tuple[str, str], ...]]:
+def _load_score_prompt_config() -> tuple[str | None, Mapping[str, str], Mapping[str, str], tuple[tuple[str, str], ...]]:
     config = json.loads(
         files("movie_metadata").joinpath("llm_prompts.json").read_text(encoding="utf-8")
     )
@@ -527,10 +530,14 @@ def _load_score_prompt_config() -> tuple[str, Mapping[str, str], Mapping[str, st
         raise ValueError("llm_prompts.json must contain a JSON object")
 
     default_prompt = config.get("default_prompt")
+    if default_prompt is None or (
+        isinstance(default_prompt, str) and not default_prompt.strip()
+    ):
+        default_prompt = None
+    elif not isinstance(default_prompt, str):
+        raise ValueError("llm_prompts.json default_prompt must be a prompt key or empty")
     prompt_files = config.get("prompt_files")
     models = config.get("models")
-    if not isinstance(default_prompt, str):
-        raise ValueError("llm_prompts.json default_prompt must be a prompt key")
     if not isinstance(prompt_files, dict):
         raise ValueError("llm_prompts.json prompt_files must map keys to text-file paths")
 
@@ -557,7 +564,7 @@ def _load_score_prompt_config() -> tuple[str, Mapping[str, str], Mapping[str, st
             raise ValueError(f"Prompt file {prompt_file!r} must not be empty")
         prompts[prompt_id] = prompt_text
 
-    if default_prompt not in prompts:
+    if default_prompt is not None and default_prompt not in prompts:
         raise ValueError(f"llm_prompts.json default_prompt {default_prompt!r} is not defined")
     if not isinstance(models, dict):
         raise ValueError("llm_prompts.json models must map model names to prompt keys")
