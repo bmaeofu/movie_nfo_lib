@@ -153,3 +153,51 @@ def year_from_filename(name: str) -> int | None:
         if 1888 <= year <= 2100:
             return year
     return None
+
+
+#: Klammer-Tags von Recordern/Encodern — kein Originaltitel, sondern Qualitäts-Angabe.
+#: Beispiele: `(HD)`, `(SD)`, `(UHD)`, `(4K)`, `(1080p)`, `(720i)`, `(1080p, ac3)`.
+QUALITY_TAG_RE = re.compile(
+    r"\s*\((?:sd|hd|uhd|4k|\d{3,4}[pi])(?:\s*,\s*[a-z0-9 ]+)?\)\s*$",
+    re.IGNORECASE,
+)
+
+#: Inhalt eines Qualitäts-Tags ohne Klammern (für die Prüfung einzelner Klammern).
+_QUALITY_TAG_INNER_RE = re.compile(
+    r"(?:sd|hd|uhd|4k|\d{3,4}[pi])(?:\s*,\s*[a-z0-9 ]+)?",
+    re.IGNORECASE,
+)
+
+
+def strip_quality_tags(text: str | None) -> str:
+    """Entfernt abschließende Qualitäts-Tags aus einem Namen.
+
+    `Film (1999) (1080p)` → `Film (1999)`; mehrere Tags hintereinander werden
+    alle entfernt. Betrifft nur den Namen, nicht Verzeichnisse oder Dateiendung.
+    """
+    value = (text or "").strip()
+    while True:
+        cleaned = QUALITY_TAG_RE.sub("", value).strip()
+        if cleaned == value:
+            return value
+        value = cleaned
+
+
+def is_quality_tag(value: str | None) -> bool:
+    """True, wenn der Klammerinhalt eine Qualitäts-Angabe ist (z. B. 'HD', '1080p, ac3')."""
+    inner = (value or "").strip()
+    return bool(inner) and bool(_QUALITY_TAG_INNER_RE.fullmatch(inner))
+
+
+def original_title_from_brackets(text: str | None) -> str | None:
+    """Erster Klammer-Ausdruck, der ein Originaltitel sein kann.
+
+    Übersprungen werden reine Ziffern (Jahr) und Qualitäts-Tags (`(HD)`,
+    `(1080p)`, `(4K, hdr)` …) — diese sind keine alternativen Suchtitel.
+    """
+    for match in re.finditer(r"\(([^)]*)\)", text or ""):
+        value = match.group(1).strip()
+        if not value or value.isdigit() or is_quality_tag(value):
+            continue
+        return value
+    return None

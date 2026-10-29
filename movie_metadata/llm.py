@@ -36,9 +36,11 @@ from movie_metadata.config import (
 from movie_metadata.text_utils import (
     extract_description,
     has_min_words,
+    original_title_from_brackets,
     parse_runtime,
     read_text,
     similarity,
+    strip_quality_tags,
 )
 from movie_metadata.metadata import (
     COUNTRY_HINT_PATTERN,
@@ -1235,6 +1237,8 @@ def compare_nfo_with_external(
     nfo_year = nfo_root.findtext("year") or None
     bracketed_text_from_infoline = None
     filename = os.path.splitext(os.path.basename(base_path))[0]
+    # Qualitäts-Tags ("(1080p)", "(HD, ac3)") sind kein Originaltitel.
+    filename = strip_quality_tags(filename)
     bracketed_text_match = re.search(r"\s*\(([^)]*)\)$", filename)
     bracketed_text = bracketed_text_match.group(1) if bracketed_text_match else None
     if bracketed_text is not None:

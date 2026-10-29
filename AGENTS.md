@@ -56,6 +56,25 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
 - Text nach dem letzten Plot-`|` → kann Trailing-Metadaten (Land, Jahr) enthalten – nur tertiär.
 - Text am Anfang OHNE `|` vor narrativem Inhalt → Plot, keine Metadaten.
 
+### 2.3 Qualitäts-Tags im Dateinamen (ZENTRAL — gilt für alle Konsumenten)
+
+Record-/Encoder-Klammern wie `(SD)`, `(HD)`, `(UHD)`, `(4K)`, `(1080p)`, `(720i)`
+und Varianten mit Zusatz (`(HD, ac3)`, `(1080p, deu)`) sind **keine**
+Titelbestandteile. Sie dürfen weder Suchtitel noch „Originaltitel" werden.
+
+- Regex (MUSS unverändert bleiben, nur zentral hier):
+  `QUALITY_TAG_RE = re.compile(r"\s*\((?:sd|hd|uhd|4k|\d{3,4}[pi])(?:\s*,\s*[a-z0-9 ]+)?\)\s*$", re.IGNORECASE)`
+- Helfer in `text_utils.py`: `strip_quality_tags(name)` (entfernt abschließende
+  Tags, auch mehrere hintereinander), `is_quality_tag(value)` (prüft einen
+  Klammerinhalt), `original_title_from_brackets(text)` (erster Klammerausdruck,
+  der **kein** Jahr und **kein** Qualitäts-Tag ist).
+- Anzuwenden vor jeder Titelerkennung: `build_title_candidates()` im Scraper,
+  `bracketed_text` in `llm.py`, `rescrape.py` in `add_rating-ui`.
+- Tests: `tests/test_quality_tags.py`.
+
+NIE in einem Konsumenten eine eigene Kopie dieser Regex anlegen — die Regel gilt
+generell und gehört ausschließlich hierher.
+
 ## 3. LLM-Client-Architektur (movie_metadata/llm.py)
 
 - `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client", "model"}`; beide Keys sind
