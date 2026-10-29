@@ -48,6 +48,7 @@ jobs:
           repositories: |
             add_rating-ui
             movie-scraper-ui
+            DVBviewer_timer
           permission-contents: write
           permission-pull-requests: write
 
@@ -69,6 +70,15 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
+      - name: Check out DVBviewer_timer
+        uses: actions/checkout@v6
+        with:
+          repository: bmaeofu/DVBviewer_timer
+          ref: main
+          path: DVBviewer_timer
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
       - name: Update pinned library refs
         env:
           LIBRARY_REF: ${{ steps.release.outputs.library_ref }}
@@ -79,21 +89,41 @@ jobs:
           from pathlib import Path
 
           library_ref = os.environ["LIBRARY_REF"]
-          pattern = re.compile(r"(?m)^ARG MOVIE_NFO_LIB_REF=[^\r\n]*$")
 
-          for dockerfile in (
-              Path("add_rating-ui/Dockerfile"),
-              Path("movie-scraper-ui/Dockerfile"),
-          ):
-              contents = dockerfile.read_text(encoding="utf-8")
-              updated, count = pattern.subn(
-                  f"ARG MOVIE_NFO_LIB_REF={library_ref}", contents
-              )
+          # Two shapes: the UIs pin the ref in a Dockerfile build argument,
+          # DVBviewer_timer pins it as a PEP 508 dependency in pyproject.toml.
+          dockerfile_pattern = re.compile(r"(?m)^ARG MOVIE_NFO_LIB_REF=[^\r\n]*$")
+          pyproject_pattern = re.compile(
+              r'(?m)^(\s*"movie-metadata @ git\+https://github\.com/bmaeofu/'
+              r'movie_nfo_lib\.git@)v[0-9]+\.[0-9]+\.[0-9]+(")'
+          )
+
+          updates = (
+              (
+                  Path("add_rating-ui/Dockerfile"),
+                  dockerfile_pattern,
+                  f"ARG MOVIE_NFO_LIB_REF={library_ref}",
+              ),
+              (
+                  Path("movie-scraper-ui/Dockerfile"),
+                  dockerfile_pattern,
+                  f"ARG MOVIE_NFO_LIB_REF={library_ref}",
+              ),
+              (
+                  Path("DVBviewer_timer/pyproject.toml"),
+                  pyproject_pattern,
+                  rf"\g<1>{library_ref}\g<2>",
+              ),
+          )
+
+          for path, pattern, replacement in updates:
+              contents = path.read_text(encoding="utf-8")
+              updated, count = pattern.subn(replacement, contents)
               if count != 1:
                   raise RuntimeError(
-                      f"Expected one MOVIE_NFO_LIB_REF in {dockerfile}; found {count}"
+                      f"Expected one library ref in {path}; found {count}"
                   )
-              dockerfile.write_text(updated, encoding="utf-8", newline="")
+              path.write_text(updated, encoding="utf-8", newline="")
           PY
 
       - name: Open add_rating-ui version PR
@@ -125,5 +155,21 @@ jobs:
           title: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
           body: |
             Updates `MOVIE_NFO_LIB_REF` to `${{ steps.release.outputs.library_ref }}`.
+
+            Triggered by the corresponding release tag in `movie_nfo_lib`.
+
+      - name: Open DVBviewer_timer version PR
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          path: DVBviewer_timer
+          base: main
+          branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}
+          delete-branch: true
+          add-paths: pyproject.toml
+          commit-message: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
+          title: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
+          body: |
+            Updates the pinned `movie-metadata` dependency to `${{ steps.release.outputs.library_ref }}`.
 
             Triggered by the corresponding release tag in `movie_nfo_lib`.
