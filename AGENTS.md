@@ -3,7 +3,8 @@
 ## 1. Rolle
 
 - Zentrale Python-Library (`movie_metadata`), geteilt zwischen den Konsumenten `add_rating-ui`, `add_rating`, `movie-scraper-ui` und weiteren.
-- Installation in Anwendungen per `pip install movie-metadata @ git+https://…@<tag>` (privates Git-Repo, Build-Arg `GIT_TOKEN`).
+- Install in applications via `pip install movie-metadata @ git+https://…@<tag>` (privates Git-Repo, Build-Arg `GIT_TOKEN`).
+- Releases: Ein Tag `vX.Y.Z` löst `.github/workflows/release-library-ref-bumps.yml` aus, das in den Consumer-Repos `ARG MOVIE_NFO_LIB_REF` per PR aktualisiert. Ablauf, Credentials und das Hinzufügen weiterer Consumer stehen in `docs/release-bumper.md`.
 - Importe aus dieser Library bleiben hier; Konsumenten kopieren keinen Library-Code. Verhaltens-Änderungen wirken auf ALLE Konsumenten und müssen mit dem Besitzer abgestimmt werden.
 - Module: `config.py` (RunConfig), `text_utils.py`, `metadata.py`, `apis.py`, `llm.py`, `nfo_xml.py`, `candidates.py`. `nfo_template.nfo` als Paket-Daten für die NFO-Erstellung.
 
