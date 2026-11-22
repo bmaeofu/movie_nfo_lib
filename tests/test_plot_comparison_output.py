@@ -71,6 +71,11 @@ def test_report_names_model_used_on_fallback_instance(tmp_path, monkeypatch):
     root, base = _write_inputs(tmp_path, cached_score=False)
     fallback_model = "gemma3:4b-it-q4_K_M"
     monkeypatch.setattr(llm, "active_client_key", llm.FALLBACK)
+    monkeypatch.setitem(
+        llm.CLIENTS[llm.FALLBACK],
+        "base_url",
+        "https://user:secret@fallback.example:11435/v1?token=hidden",
+    )
     monkeypatch.setitem(llm.CLIENTS[llm.FALLBACK], "model", fallback_model)
     monkeypatch.setattr(llm, "smart_compare_cached", lambda *_args, **_kwargs: (0.95, "same plot"))
 
@@ -78,6 +83,9 @@ def test_report_names_model_used_on_fallback_instance(tmp_path, monkeypatch):
 
     report = (tmp_path / "La main du diable.plot.txt").read_text(encoding="utf-8")
     assert f"Used Instance: {llm.FALLBACK}" in report.splitlines()[0]
+    assert "Used URL: https://fallback.example:11435/v1" in report.splitlines()[0]
+    assert "user:secret@" not in report
+    assert "token=hidden" not in report
     assert f"Used Model: {fallback_model}" in report.splitlines()[0]
 
 def test_cached_nfo_score_reports_persisted_origin_model(tmp_path, monkeypatch):
@@ -96,8 +104,14 @@ def test_cached_nfo_score_reports_persisted_origin_model(tmp_path, monkeypatch):
     assert "Requested Deep Model:" in header
     assert "previous comparison" in result[4]
 
-def test_llm_execution_time_is_written_to_rating_output_and_log(tmp_path, monkeypatch):
+def test_llm_execution_time_and_endpoint_are_written_to_output_and_log(
+    tmp_path, monkeypatch, capsys
+):
     root, base = _write_inputs(tmp_path, cached_score=False)
+    monkeypatch.setattr(llm, "active_client_key", llm.PREFERRED)
+    monkeypatch.setitem(
+        llm.CLIENTS[llm.PREFERRED], "base_url", "http://primary.example:11434/v1"
+    )
     monkeypatch.setattr(
         llm,
         "smart_compare_cached",
@@ -109,5 +123,9 @@ def test_llm_execution_time_is_written_to_rating_output_and_log(tmp_path, monkey
     llm.compare_nfo_with_external(root, base, outfile, log_file, _config())
 
     timing_line = "LLM plot comparison time: 0.542s"
+    instance_line = "LLM instance used: ollama_instance url=http://primary.example:11434/v1"
     assert timing_line in outfile.getvalue()
     assert timing_line in log_file.getvalue()
+    assert instance_line in outfile.getvalue()
+    assert instance_line in log_file.getvalue()
+    assert instance_line in capsys.readouterr().out

@@ -220,6 +220,21 @@ def test_reasoning_effort_not_sent_without_env(monkeypatch):
 
     assert "reasoning_effort" not in fake.kwargs[0]
 
+def test_run_llm_logs_configured_endpoint_without_credentials(monkeypatch, capsys):
+    _mit_effort(monkeypatch, None)
+    monkeypatch.setitem(
+        llm.CLIENTS[llm.PREFERRED],
+        "base_url",
+        "https://user:secret@ollama.example:11434/v1?token=hidden",
+    )
+
+    llm.run_llm("m", "sys", "prompt")
+
+    output = capsys.readouterr().out
+    assert "used=ollama_instance url=https://ollama.example:11434/v1" in output
+    assert "secret" not in output
+    assert "token=hidden" not in output
+
 
 def test_reasoning_effort_sent_when_configured(monkeypatch):
     fake = _mit_effort(monkeypatch, "none")

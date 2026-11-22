@@ -87,6 +87,18 @@ def model_for_client(client_key: str | None, requested_model: str | None = None)
     return info.get("model") or requested_model
 
 
+def _client_url_for_log(client_key: str | None) -> str:
+    """Return the configured endpoint without URL credentials or query secrets."""
+    info = CLIENTS.get(client_key or "") or {}
+    base_url = str(info.get("base_url") or "").strip()
+    if not base_url:
+        return "-"
+    parsed = urlsplit(base_url)
+    if not parsed.netloc:
+        return base_url.partition("?")[0].partition("#")[0]
+    safe_netloc = parsed.netloc.rsplit("@", 1)[-1]
+    return urlunsplit((parsed.scheme, safe_netloc, parsed.path, "", ""))
+
 def describe_llm_models(requested_model: str | None = None) -> str:
     """Instanz → Modell als Text für Logs und Diagnose."""
     return ", ".join(
@@ -110,7 +122,7 @@ def describe_llm_instances(requested_model: str | None = None, timeout: float = 
             timeout=timeout,
         )
         parts.append(
-            f"{key} (url={info.get('base_url') or '-'} model={instance_model or '-'}): "
+            f"{key} (url={_client_url_for_log(key)} model={instance_model or '-'}): "
             f"reachable={probe.get('instance_available', False)} "
             f"model_found={probe.get('model_available', False)} "
             f"latency={float(probe.get('latency_s', 0.0)):.3f}s "
@@ -423,7 +435,7 @@ def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | Non
     try:
         return call_fn(client_obj, model)
     except Exception as e:
-        print(f"LLM call failed on {client_key}{label}: {e}. Trying fallback...")
+        print(f"LLM call failed on {client_key} (url={_client_url_for_log(client_key)}){label}: {e}. Trying fallback...")
         if _is_model_not_found_error(e):
             _mark_model_unavailable(client_key, model)
         alt_key = FALLBACK if client_key == PREFERRED else PREFERRED
@@ -443,7 +455,7 @@ def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | Non
         except Exception as e2:
             if _is_model_not_found_error(e2):
                 _mark_model_unavailable(alt_key, alt_model)
-            print(f"Fallback failed{label} on {alt_key}: {e2}")
+            print(f"Fallback failed{label} on {alt_key} (url={_client_url_for_log(alt_key)}): {e2}")
             raise
 
 
@@ -813,11 +825,9 @@ def run_llm(
         content += " [TRUNCATED]"
     elif finish_reason == "stop":
         deep_score, _ = extract_score_and_expl(content)
-    try:
-        used = client_key
-    except Exception:
-        used = None
-    print(f"LLM model={effective_model} (requested={model}) used={used} elapsed={elapsed:.3f}s tokens passed={max_tokens} tokens used={tokens_used} finish={finish_reason} result={deep_score}")
+    used = active_client_key or client_key
+    used_url = _client_url_for_log(used)
+    print(f"LLM model={effective_model} (requested={model}) used={used} url={used_url} elapsed={elapsed:.3f}s tokens passed={max_tokens} tokens used={tokens_used} finish={finish_reason} result={deep_score}")
     return content, finish_reason, (tokens_used or 0), elapsed, effective_model
 
 
@@ -1051,11 +1061,12 @@ def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, p
     similarity_text = ""
     year_diff = None
     inst_text = f" Used Instance: {used_instance}" if used_instance else ""
+    url_text = f" Used URL: {_client_url_for_log(used_instance)}" if used_instance else ""
     model_text = f" Used Model: {used_model}" if used_model else ""
     if FASTMODEL:
-        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Fast Model: " + (FASTMODEL or "") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + model_text + "\n"
+        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Fast Model: " + (FASTMODEL or "") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + url_text + model_text + "\n"
     else:
-        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + model_text + "\n"
+        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + url_text + model_text + "\n"
 
     if similarity_score is not None:
         try:
@@ -1737,7 +1748,8 @@ def compare_nfo_with_external(
                         used_inst = active_client_key
                     except Exception:
                         used_inst = None
-                    inst_msg = f"LLM instance used: {used_inst}"
+                    inst_msg = f"LLM instance used: {used_inst} url={_client_url_for_log(used_inst)}"
+                    print(inst_msg)
                     if outfile:
                         outfile.write(inst_msg + "\n")
                     if log_file:
