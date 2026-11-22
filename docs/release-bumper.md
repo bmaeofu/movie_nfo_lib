@@ -1,8 +1,8 @@
 # Release-Bumper: Consumer-Refs automatisch aktualisieren
 
 Der Workflow `.github/workflows/release-library-ref-bumps.yml` hält die
-Consumer-Repos auf dem neuesten Library-Tag. Er ändert ausschließlich
-`ARG MOVIE_NFO_LIB_REF=…` in deren `Dockerfile` und öffnet dafür einen PR.
+Consumer-Repos auf dem neuesten Library-Tag. Er aktualisiert je nach Repo den
+Dockerfile-Build-Argument-Ref oder den `movie-metadata`-Pin in `pyproject.toml`.
 
 ## 1. Auslöser
 
@@ -22,17 +22,19 @@ flowchart TD
   A[Tag vX.Y.Z oder workflow_dispatch] --> B[Ref validieren: Format + Tag existiert]
   B --> C[App-Token erzeugen<br/>Contents+PR write, nur gelistete Repos]
   C --> D[Consumer-Repos @ main auschecken]
-  D --> E[Python: ARG MOVIE_NFO_LIB_REF ersetzen<br/>genau 1 Treffer je Dockerfile]
+  D --> E[Python: gepinnte Library-Refs ersetzen<br/>genau 1 Treffer je Datei]
   E --> F[create-pull-request je Repo<br/>Branch automation/movie-nfo-lib-X.Y.Z]
 ```
 
-- Der Python-Schritt verlangt **genau einen** Treffer pro Dockerfile. Bei 0 oder
-  2 Treffern bricht der Lauf ab, statt ein falsches Repo zu ändern.
+- Der Python-Schritt verlangt **genau einen** Treffer je Ziel-Datei. Das betrifft
+  die UI-Dockerfiles und `Avior-Mediamanagement/pyproject.toml`. Bei 0 oder 2
+  Treffern bricht der Lauf ab, statt ein falsches Repo zu ändern.
 - Die PRs entstehen mit dem **App-Token**, nicht mit `GITHUB_TOKEN`. Dadurch
   laufen die normalen PR-Checks der Consumer-Repos an.
 - `delete-branch: true` entfernt den Automations-Branch, wenn der PR gemerged
   oder geschlossen wird.
-- `add-paths: Dockerfile` hält den PR frei von fremden Änderungen.
+- `add-paths` begrenzt jeden PR auf die geänderte Datei (`Dockerfile` bzw.
+  `pyproject.toml`).
 
 ## 3. Credentials
 
@@ -58,16 +60,21 @@ scheitert dann mit 404, obwohl die Installation existiert.
 
    | Stelle | Änderung |
    |---|---|
-   | `Create scoped GitHub App token` → `repositories:` | Repo-Namen ergänzen (exakter Name) |
-   | Neuer `Check out …`-Step | `repository: bmaeofu/<neu>`, `ref: main`, `path: <neu>`, `token: ${{ steps.app-token.outputs.token }}`, `persist-credentials: false` |
-   | `Update pinned library refs` (Python) | Dockerfile-Pfad in das Tuple aufnehmen |
-   | Neuer PR-Step | `create-pull-request` mit `path: <neu>`, `base: main`, `branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}`, `add-paths: Dockerfile` |
+   | `Create scoped GitHub App token` → `repositories:` | Repo-Namen ergänzen (exakter GitHub-Name) |
+   | Neuer `Check out …`-Step | `repository: bmaeofu/<repo>`, `ref: main`, lokaler `path`, App-Token und `persist-credentials: false` |
+   | `Update pinned library refs` (Python) | Datei und passendes Muster für Dockerfile-ARG oder `pyproject.toml` ergänzen |
+   | Neuer PR-Step | `create-pull-request` mit lokalem `path`, `base: main`, `branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}` und `add-paths` für die geänderte Datei |
 
-3. **Ziel-Repo vorbereiten:** Auf `main` genau eine Zeile
-   `ARG MOVIE_NFO_LIB_REF=…` im Dockerfile. Bei Branch-Schutz darf die App nicht
-   blockiert sein.
+   Derzeitige Ziele: `add_rating-ui` und `movie-scraper-ui` (je `Dockerfile`),
+   sowie `Avior-Mediamanagement` (`pyproject.toml`).
+
+3. **Ziel-Repo vorbereiten:** Auf `main` genau eine passende Pin-Zeile. Im
+   Dockerfile: `ARG MOVIE_NFO_LIB_REF=…`; in `pyproject.toml`:
+   `"movie-metadata @ git+https://github.com/bmaeofu/movie_nfo_lib.git@vX.Y.Z"`.
+   Die GitHub App muss Zugriff auf jedes gelistete Repo haben; sonst scheitert
+   der Token-Schritt oder Checkout und der gesamte Job stoppt, bevor PRs öffnen.
 4. **Prüfen ohne neuen Tag:** *Actions* → *Open consumer PRs for library
-   releases* → *Run workflow* → `library_ref` z. B. `v1.0.79`.
+   releases* → *Run workflow* → `library_ref` z. B. `v1.0.80`.
 
 ## 5. Prüfen, ob der Bumper gearbeitet hat
 

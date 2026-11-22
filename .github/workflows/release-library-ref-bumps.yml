@@ -48,7 +48,7 @@ jobs:
           repositories: |
             add_rating-ui
             movie-scraper-ui
-            DVBviewer_timer
+            Avior-Mediamanagement
           permission-contents: write
           permission-pull-requests: write
 
@@ -70,12 +70,12 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
-      - name: Check out DVBviewer_timer
+      - name: Check out Avior-Mediamanagement
         uses: actions/checkout@v6
         with:
-          repository: bmaeofu/DVBviewer_timer
+          repository: bmaeofu/Avior-Mediamanagement
           ref: main
-          path: DVBviewer_timer
+          path: Avior-Mediamanagement
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -91,7 +91,7 @@ jobs:
           library_ref = os.environ["LIBRARY_REF"]
 
           # Two shapes: the UIs pin the ref in a Dockerfile build argument,
-          # DVBviewer_timer pins it as a PEP 508 dependency in pyproject.toml.
+          # Avior-Mediamanagement pins it as a PEP 508 dependency in pyproject.toml.
           dockerfile_pattern = re.compile(r"(?m)^ARG MOVIE_NFO_LIB_REF=[^\r\n]*$")
           pyproject_pattern = re.compile(
               r'(?m)^(\s*"movie-metadata @ git\+https://github\.com/bmaeofu/'
@@ -110,7 +110,7 @@ jobs:
                   f"ARG MOVIE_NFO_LIB_REF={library_ref}",
               ),
               (
-                  Path("DVBviewer_timer/pyproject.toml"),
+                  Path("Avior-Mediamanagement/pyproject.toml"),
                   pyproject_pattern,
                   rf"\g<1>{library_ref}\g<2>",
               ),
@@ -158,11 +158,11 @@ jobs:
 
             Triggered by the corresponding release tag in `movie_nfo_lib`.
 
-      - name: Open DVBviewer_timer version PR
+      - name: Open Avior-Mediamanagement version PR
         uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ steps.app-token.outputs.token }}
-          path: DVBviewer_timer
+          path: Avior-Mediamanagement
           base: main
           branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}
           delete-branch: true
