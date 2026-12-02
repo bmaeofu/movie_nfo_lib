@@ -1305,7 +1305,14 @@ def compare_nfo_with_external(
             if not source:
                 source = "NoneDetected"
 
-            print(f"RECOGNIZED META: {txt_path} -> year={txt_year!r} countries={txt_country_list!r} canonical={sorted(list(txt_country_keys))!r} source={source} \n  Info=<{candidate_info}> \n  DescriptionMeta=<{candidate_desc}>")
+            msg = (
+                f"RECOGNIZED META: {txt_path} -> year={txt_year!r} countries={txt_country_list!r} "
+                f"canonical={sorted(list(txt_country_keys))!r} source={source} \n"
+                f"  Info=<{candidate_info}> \n  DescriptionMeta=<{candidate_desc}>"
+            )
+            print(msg)
+            outfile.write(msg + "\n")
+            log_file.write(msg + "\n")
 
         bracketed_text_match_from_infoline = re.search(r"\s*\(([^)]*)\)$", info_line)
         if bracketed_text_match_from_infoline:
