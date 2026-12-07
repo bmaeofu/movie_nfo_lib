@@ -156,15 +156,15 @@ def year_from_filename(name: str) -> int | None:
 
 
 #: Klammer-Tags von Recordern/Encodern — kein Originaltitel, sondern Qualitäts-Angabe.
-#: Beispiele: `(HD)`, `(SD)`, `(UHD)`, `(4K)`, `(1080p)`, `(720i)`, `(1080p, ac3)`.
+#: Beispiele: `(HD)`, `(SD)`, `(UHD)`, `(4K)`, `(1080p)`, `(720i)`, `(1080p, ac3)`, `(720p, 5.1)`.
 QUALITY_TAG_RE = re.compile(
-    r"\s*\((?:sd|hd|uhd|4k|\d{3,4}[pi])(?:\s*,\s*[a-z0-9 ]+)?\)\s*$",
+    r"\s*\((?:sd|hd|uhd|4k|\d{3,4}[pi])(?:\s*,\s*[a-z0-9. ]+)?\)\s*$",
     re.IGNORECASE,
 )
 
 #: Inhalt eines Qualitäts-Tags ohne Klammern (für die Prüfung einzelner Klammern).
 _QUALITY_TAG_INNER_RE = re.compile(
-    r"(?:sd|hd|uhd|4k|\d{3,4}[pi])(?:\s*,\s*[a-z0-9 ]+)?",
+    r"(?:sd|hd|uhd|4k|\d{3,4}[pi])(?:\s*,\s*[a-z0-9. ]+)?",
     re.IGNORECASE,
 )
 

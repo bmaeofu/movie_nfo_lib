@@ -22,7 +22,7 @@ from movie_metadata.text_utils import (
         ("Film (4K)", "Film"),
         ("Film (720i)", "Film"),
         ("Film (HD, ac3)", "Film"),
-        ("Film (1080p, deu)", "Film"),
+        ("Film (720p, 5.1)", "Film"),
         ("Film (1999) (HD) (1080p)", "Film (1999)"),
         ("Film (1999)", "Film (1999)"),
         ("Der Duft der grünen Papaya (Mùi du du xanh) (1993)", "Der Duft der grünen Papaya (Mùi du du xanh) (1993)"),

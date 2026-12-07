@@ -60,11 +60,12 @@ Description=England 1554. Unter der Herrschaft der katholischen Königin Mary �
 ### 2.3 Qualitäts-Tags im Dateinamen (ZENTRAL — gilt für alle Konsumenten)
 
 Record-/Encoder-Klammern wie `(SD)`, `(HD)`, `(UHD)`, `(4K)`, `(1080p)`, `(720i)`
-und Varianten mit Zusatz (`(HD, ac3)`, `(1080p, deu)`) sind **keine**
+und Varianten mit Zusatz (`(HD, ac3)`, `(1080p, deu)`, `(720p, 5.1)`) sind **keine**
 Titelbestandteile. Sie dürfen weder Suchtitel noch „Originaltitel" werden.
 
-- Regex (MUSS unverändert bleiben, nur zentral hier):
-  `QUALITY_TAG_RE = re.compile(r"\s*\((?:sd|hd|uhd|4k|\d{3,4}[pi])(?:\s*,\s*[a-z0-9 ]+)?\)\s*$", re.IGNORECASE)`
+- Regex (nur zentral hier ändern; Änderungen wirken auf alle Konsumenten und
+  brauchen deren Extraktionstests):
+  `QUALITY_TAG_RE = re.compile(r"\s*\((?:sd|hd|uhd|4k|\d{3,4}[pi])(?:\s*,\s*[a-z0-9. ]+)?\)\s*$", re.IGNORECASE)`
 - Helfer in `text_utils.py`: `strip_quality_tags(name)` (entfernt abschließende
   Tags, auch mehrere hintereinander), `is_quality_tag(value)` (prüft einen
   Klammerinhalt), `original_title_from_brackets(text)` (erster Klammerausdruck,
