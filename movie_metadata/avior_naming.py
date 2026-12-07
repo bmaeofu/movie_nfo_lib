@@ -8,7 +8,7 @@ here, Go's ``DuplicateNameKey`` keeps only Unicode letters and digits.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+import unicodedata
 
 from .text_utils import QUALITY_TAG_RE, strip_quality_tags
 
@@ -21,20 +21,37 @@ _QUALITY_SUFFIX_KEY = re.compile(
 )
 
 
+_LETTER_CATEGORIES = {"Lu", "Ll", "Lt", "Lm", "Lo"}
+
+
 def avior_name_key(value: str) -> str:
-    """Go's DuplicateNameKey: lowercase Unicode letters and digits only."""
-    return "".join(character for character in value.lower() if character.isalnum())
+    """Go's DuplicateNameKey: per-rune lowercase letters and decimal digits.
+
+    Python's ``str.isalnum`` also accepts numeric symbols such as '²' and
+    roman numerals, and its whole-string ``lower`` has context rules (final
+    sigma) Go does not use. Iterate one rune at a time instead.
+    """
+    key: list[str] = []
+    for character in value:
+        category = unicodedata.category(character)
+        if category in _LETTER_CATEGORIES or category == "Nd":
+            lowered = character.lower()
+            # Go's unicode.ToLower is a single-rune mapping; 'İ' -> 'i'.
+            key.append(lowered[0] if lowered else character)
+    return "".join(key)
 
 
 def duplicate_key(name: str, patterns: Sequence[str] = ()) -> str:
     """Go's DuplicateKeyFor: drop extension and quality suffix, strip patterns, key."""
-    stem = name.rsplit(".", 1)[0] if "." in name else name
+    separator = max(name.rfind("/"), name.rfind("\\"))
+    dot = name.rfind(".", separator + 1)
+    stem = name[:dot] if dot >= 0 else name
     stem = _QUALITY_SUFFIX_KEY.sub("", stem)
     for pattern in patterns:
         try:
             stem = re.sub(pattern, "", stem, flags=re.IGNORECASE)
         except re.error:
-            # Go treats an invalid configured pattern as a config bug; keep scanning.
+            # Go logs and skips an invalid configured pattern; keep scanning.
             continue
     return avior_name_key(stem)
 
@@ -76,21 +93,47 @@ def clean_avior_subtitle(subtitle: str, subtitle_excludes: Sequence[str] = ()) -
     return _remove_illegal_chars(cleaned).strip(" ")
 
 
+def out_name(name: str, subtitle: str, quality_suffix: str = "") -> str:
+    """Go's File.OutName: assemble already-trimmed fields and a quality suffix."""
+    result = f"{name} - {subtitle}" if subtitle else name
+    if quality_suffix:
+        result += f" ({quality_suffix})"
+    return result
+
+
 def build_avior_output_name(
     name: str,
     subtitle: str,
     *,
     name_excludes: Sequence[str] = (),
     subtitle_excludes: Sequence[str] = (),
+    quality_suffix: str = "",
 ) -> str:
-    """The name Avior-Go writes for a recording: Title [ - Info]."""
+    """Avior-Go's Output name: Title [ - Info] [ (quality suffix)]."""
     cleaned_name = clean_avior_name(name, name_excludes)
     cleaned_subtitle = clean_avior_subtitle(subtitle, subtitle_excludes)
-    if not cleaned_subtitle:
-        return cleaned_name
-    return f"{cleaned_name} - {cleaned_subtitle}"
+    return out_name(cleaned_name, cleaned_subtitle, quality_suffix)
 
 
 def name_without_tier(name: str) -> str:
     """Name without Avior-Go's trailing quality tag, for marks shared by copies."""
     return strip_quality_tags(name)
+
+
+def vertical_resolution(value: str) -> str:
+    """Go's VerticalResolution: '1280x720' -> '720p', 'x720' -> '720p'."""
+    index = value.rfind("x")
+    if index < 0 or index + 1 >= len(value):
+        return ""
+    height = value[index + 1 :].strip()
+    return f"{height}p" if height else ""
+
+
+def quality_suffix_for(resolution: str, audio_label: str) -> str:
+    """Go's QualitySuffixFor from a resolution string and a normalized audio label."""
+    parts = []
+    if vertical := vertical_resolution(resolution):
+        parts.append(vertical)
+    if audio_label:
+        parts.append(audio_label)
+    return ", ".join(parts)
