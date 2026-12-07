@@ -1049,3 +1049,28 @@ def update_nfo_updated_date(root: ET.Element) -> None:
     """Update or create the ``<nfo_updated>`` tag with today's date."""
     today_str = dt.now().strftime('%Y-%m-%d')
     set_tag_text(root, 'nfo_updated', today_str, prefer_at_end=True)
+
+
+def ratings_map(path: str | os.PathLike[str]) -> dict[str, float | int | None]:
+    """IMDb and TheMovieDB rating/votes from an NFO; missing values stay None.
+
+    Uses get_rating internally, so vote-based deduplication has one owner.
+    """
+    result: dict[str, float | int | None] = {
+        "imdb_rating": None,
+        "imdb_votes": None,
+        "tmdb_rating": None,
+        "tmdb_votes": None,
+    }
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return result
+    ratings_node = root.find('ratings')
+    if ratings_node is None:
+        return result
+    for key, name in (("imdb", "imdb"), ("tmdb", "themoviedb")):
+        _element, value, votes = get_rating(ratings_node, name)
+        result[f"{key}_rating"] = value or None
+        result[f"{key}_votes"] = votes or None
+    return result

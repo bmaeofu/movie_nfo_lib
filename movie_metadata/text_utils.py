@@ -52,6 +52,21 @@ def read_text(path: str | os.PathLike[str]) -> list[str]:
     raise UnicodeDecodeError("unknown", b"", 0, 1, "No suitable encoding found")
 
 
+
+def read_text_raw(path: str | os.PathLike[str]) -> str:
+    """Read a sidecar as full text with the same encoding fallback as read_text.
+
+    CRLF and lone CR are normalized to LF so log parsing sees one line ending.
+    OSError and UnicodeDecodeError propagate; callers decide how to report them.
+    """
+    for enc in ("utf-8", "cp1252", "latin-1"):
+        try:
+            with open(path, "r", encoding=enc, newline="") as f:
+                return f.read().replace("\r\n", "\n").replace("\r", "\n")
+        except UnicodeDecodeError:
+            continue
+    raise UnicodeDecodeError("unknown", b"", 0, 1, "No suitable encoding found")
+
 def extract_description(text: str | None) -> str:
     """Extract plain-text description from a 'Description=...' string.
 
