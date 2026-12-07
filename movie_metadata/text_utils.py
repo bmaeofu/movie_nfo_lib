@@ -68,10 +68,15 @@ def read_text_raw(path: str | os.PathLike[str]) -> str:
     raise UnicodeDecodeError("unknown", b"", 0, 1, "No suitable encoding found")
 
 def extract_description(text: str | None) -> str:
-    """Extract plain-text description from a 'Description=...' string.
+    """Plain-text description from a single 'Description=...' line.
 
-    Strips everything after the first '|' and the first '['.
-    Returns empty string for falsy input.
+    Takes everything after the first '=' and drops a trailing bracketed part
+    ('[more info]'). The '|' separators inside a DVBViewer description are kept:
+    they split the metadata prefix ('USA 2003') from the plot, and callers pick
+    the segment they need. Returns empty string for falsy input.
+
+    This is a ONE-line helper - for a whole .txt/.log file use
+    ``movie_metadata.metadata.epg_description``.
     """
     if not text:
         return ""

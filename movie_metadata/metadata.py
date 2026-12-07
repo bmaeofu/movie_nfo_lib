@@ -1296,6 +1296,58 @@ def _extract_log_metadata(base_path: str) -> dict[str, str | None | list[str]] |
     return result
 
 
+_EPG_TIME_RANGE_RE = re.compile(r'^\d{1,2}:\d{2}\.\.\d{1,2}:\d{2}$')
+_EPG_LOG_TIMESTAMP_RE = re.compile(r'^\d{1,2}:\d{2}:\d{2}')
+
+
+def epg_description(text: str | None) -> str:
+    """Descriptive EPG text from a .txt export or a recorder .log.
+
+    One entry point for both shapes, so callers do not have to guess the file
+    type:
+
+    ``.txt`` (DVBViewer export) - the ``Description=`` field. Exactly that
+    line: the following ``Charset=/Content=/TimerID=/[stats]`` lines are
+    metadata, not plot.
+    Old-format ``.log`` (``<channel> <date>``, title, ``HH:MM..HH:MM``,
+    metadata line, optional plot) - everything between the time range and the
+    first timestamped line, joined. The metadata line alone is returned when
+    the log carries no plot: that is the normal case for the old format, and
+    it still names genre, country and year ("Spielfilm Frankreich 2005 - ...").
+    Type-1 device logs (``Removed Filler Data``, no EPG block) and files
+    without a time range yield "".
+
+    The text is returned as read; callers decide about casefolding.
+    """
+    if not text:
+        return ""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for line in lines:
+        # Case-insensitive: callers hand over casefolded reads (the rule
+        # pipeline works casefolded), DVB exports differ in casing.
+        if line.lower().startswith("description="):
+            return extract_description(line)
+
+    metadata_lines = _slice_log_lines_for_metadata(lines)
+    start = next(
+        (idx for idx, line in enumerate(metadata_lines)
+         if _EPG_TIME_RANGE_RE.match((line or '').strip())),
+        None,
+    )
+    if start is None:
+        return ""
+
+    parts: list[str] = []
+    for line in metadata_lines[start + 1:]:
+        stripped = (line or '').strip()
+        if not stripped:
+            continue
+        if _EPG_LOG_TIMESTAMP_RE.match(stripped):
+            break
+        parts.append(stripped)
+    return " ".join(parts)
+
+
 def _extract_description_from_log_lines(
     lines: list[str],
     time_range_idx: int | None,
