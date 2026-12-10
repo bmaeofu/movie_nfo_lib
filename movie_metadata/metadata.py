@@ -1053,7 +1053,10 @@ def extract_log_meta_year_and_countries(
                 path_info = file_path or ''
                 print(f"RECOGNIZED LOG META: {path_info} -> year={txt_year!r} countries={txt_country_list!r} source=Timer\n  TimerName=<{preview}>")
             return txt_year, txt_country_list, canonical_country_keys(txt_country_list, strict=strict, unmatched=unmatched_container), txt_genre, bracketed_text_from_infoline, matched_meta_line
-        # Loose fallback
+        # Loose fallback: a bare year in the Timer Name is metadata only when
+        # what precedes it is a genre and/or a recognized country. A year that
+        # is part of the title itself ("Oktoberfest 1900 - ...") names the
+        # setting or event, not the production year.
         year_loose = re.search(r'((?:19|20)\d{2})\b', timer_value)
         if year_loose:
             txt_year = year_loose.group(1)
@@ -1069,13 +1072,18 @@ def extract_log_meta_year_and_countries(
                 candidate = re.sub(r'^\s*' + re.escape(txt_genre), '', candidate, flags=re.IGNORECASE).strip()
             candidate = re.sub(r'\s*\([^)]*\)\s*$', '', candidate).strip()
             txt_country_list = split_country_list_func(candidate)
-            timer_matched = True
-            if cfg and getattr(cfg, 'print_recognized_meta_data', False):
-                preview = timer_value
-                path_info = file_path or ''
-                print(f"RECOGNIZED LOG META: {path_info} -> year={txt_year!r} countries={txt_country_list!r} source=TimerLoose\n  TimerName=<{preview}>")
-            matched_meta_line = f"TimerNameLoose: {timer_value}"
-            return txt_year, txt_country_list, canonical_country_keys(txt_country_list, strict=strict, unmatched=unmatched_container), txt_genre, bracketed_text_from_infoline, matched_meta_line
+            country_keys = canonical_country_keys(txt_country_list, strict=strict, unmatched=unmatched_container)
+            if country_keys or (m_gen and not candidate):
+                timer_matched = True
+                if cfg and getattr(cfg, 'print_recognized_meta_data', False):
+                    preview = timer_value
+                    path_info = file_path or ''
+                    print(f"RECOGNIZED LOG META: {path_info} -> year={txt_year!r} countries={txt_country_list!r} source=TimerLoose\n  TimerName=<{preview}>")
+                matched_meta_line = f"TimerNameLoose: {timer_value}"
+                return txt_year, txt_country_list, country_keys, txt_genre, bracketed_text_from_infoline, matched_meta_line
+            txt_year = None
+            txt_country_list = []
+            txt_genre = None
 
     if _is_type1_log(metadata_lines):
         if timer_name_line:

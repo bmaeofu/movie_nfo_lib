@@ -60,6 +60,20 @@ class TestExtractTxtMetaYearAndCountries:
         assert "ple" in countries
         assert "palestine" in keys
         assert original == "Attente"
+
+    def test_timer_name_title_year_is_not_production_year(self):
+        lines = [
+            "Device: Tvheadend:9983 20d48b009f 6",
+            "Timer Name: Oktoberfest 1900 - 1. Die Vision / 2. Die Zeichen der Zeit",
+            "Timer Start: 14/09/2023 23:28:00",
+        ]
+        result = extract_log_meta_year_and_countries(lines)
+        assert result is None or result[0] is None
+
+    def test_timer_name_genre_only_year_is_accepted(self):
+        result = extract_log_meta_year_and_countries(["Timer Name: Spielfilm 2019"])
+        assert result is not None
+        assert result[0] == "2019"
 class TestSplitCountryList:
     def test_single(self):
         result = split_country_list("USA")
