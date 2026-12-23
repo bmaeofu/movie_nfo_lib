@@ -15,6 +15,11 @@ Der Lauf validiert den Ref gegen `^v[0-9]+\.[0-9]+\.[0-9]+$` und prüft per
 `git ls-remote`, dass der Tag auf `origin` existiert. Beides muss zutreffen,
 sonst bricht der Lauf vor jedem Repo-Zugriff ab.
 
+Vor einem neuen Release `movie_metadata.__version__` in
+`movie_metadata/__init__.py` auf die Version des geplanten Tags setzen und
+committen. Setuptools übernimmt diesen Wert als Paketversion; der Tag muss
+weiterhin separat erstellt und gepusht werden.
+
 ## 2. Ablauf
 
 ```mermaid

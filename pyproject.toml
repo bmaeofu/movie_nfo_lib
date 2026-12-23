@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "movie-metadata"
-version = "1.0.0"
+dynamic = ["version"]
 description = "Shared media metadata library for NFO management"
 requires-python = ">=3.10"
 dependencies = [
@@ -17,6 +17,9 @@ dependencies = [
 
 [tool.setuptools]
 packages = ["movie_metadata"]
+
+[tool.setuptools.dynamic]
+version = {attr = "movie_metadata.__version__"}
 
 [tool.setuptools.package-data]
 movie_metadata = ["nfo_template.nfo", "llm_prompts.json", "episode_keywords.yaml", "prompts/*.txt"]
