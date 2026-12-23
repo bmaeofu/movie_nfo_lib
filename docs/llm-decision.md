@@ -1,0 +1,79 @@
+# Plot comparison endpoints
+
+The shared library reads endpoint environment variables from the **consumer
+process**. Configure them in each consumer container; another container's
+environment is not inherited. Keep API keys in the deployment's secret store.
+Enabling a cloud endpoint sends both plot descriptions to that provider.
+
+With no `LLM_DECISION_*` variables, existing `OLLAMA_*` settings and the
+existing Ollama selection and fallback remain unchanged. Explicit decision
+configuration replaces, rather than automatically combines with, those
+settings. Primary and optional fallback can each use `decisions`, `openai`
+(OpenAI-compatible chat completions) or `ollama`. No cloud endpoint is added
+automatically. Both models must be configured explicitly.
+
+Example (values and limits are examples, not provider guarantees):
+
+```text
+LLM_DECISION_API=decisions
+LLM_DECISION_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+LLM_DECISION_MODEL=gemini-decision-2
+LLM_DECISION_API_KEY=<secret>
+LLM_DECISION_RPM=200
+LLM_DECISION_TPM=50000
+LLM_DECISION_RPD=10000
+LLM_DECISION_TIMEOUT_SECONDS=30
+
+LLM_DECISION_FALLBACK_API=decisions
+LLM_DECISION_FALLBACK_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+LLM_DECISION_FALLBACK_MODEL=gemini-decision-2
+LLM_DECISION_FALLBACK_API_KEY=<another-secret>
+LLM_DECISION_FALLBACK_RPM=200
+LLM_DECISION_FALLBACK_TPM=50000
+LLM_DECISION_FALLBACK_RPD=10000
+LLM_DECISION_FALLBACK_TIMEOUT_SECONDS=30
+```
+
+`API`, `BASE_URL`, `MODEL`, and, for cloud endpoints, `API_KEY` are required.
+`TIMEOUT_SECONDS` defaults to 30. Limits are optional positive integers.
+For OpenAI-compatible Gemini, use `API=openai` and the provider's `/v1beta/openai/`
+base URL. Other chat models need an explicit prompt mapping in
+[`llm_prompts.json`](../movie_metadata/llm_prompts.json). Decisions uses its own
+typed yes/no question instead of a text-generation prompt.
+
+Decisions returns the estimated probability that both descriptions refer to
+the same film. It is used directly as the existing 0–1 plot score, without a
+generated explanation. Existing thresholds remain unchanged but are **not
+calibrated for this model**. Previously stored NFO scores can still be reused
+by the normal NFO cache; switching models does not automatically invalidate
+them.
+
+When an endpoint fails or reaches a local limit, the configured alternate is
+tried. A 429 temporarily cools down that endpoint, using `Retry-After` seconds
+when supplied, otherwise 60 seconds. Selection stays on the successful
+fallback as in the existing run-level selection. The local RPM/TPM/RPD
+accounting is per endpoint and process, uses a rolling 24-hour day and
+estimated input tokens, and is lost on restart. It cannot coordinate other
+consumers or enforce provider-wide or project-wide limits. Provider responses
+remain authoritative; separate keys can share a quota. Free-tier availability,
+limits and billing depend on the provider and account.
+
+Preflight validates configuration and prompts but does not send a cloud test
+request. HTTP authentication and model availability are checked on actual use.
+The existing caller must still enable plot similarity and call
+`ensure_llm_preflight()` before processing.
+
+## Comparing existing reports
+
+From a checkout with the configured consumer environment and the data mounted,
+run the following explicitly; this sends the selected plot pairs to the
+configured provider:
+
+```text
+python tools/compare_decision_scores.py --cases <report-directory> --limit 20 --seed 42
+```
+
+The sample is reproducible and includes only reports with both usable texts and
+a saved score. It reports score differences and changed threshold decisions.
+Saved scores are not ground-truth labels; representative labelled same-film
+and different-film pairs are needed to measure accuracy and tune thresholds.

@@ -1,0 +1,245 @@
+"""Provider configuration, Decisions responses and fallback behavior."""
+
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from movie_metadata import llm
+from movie_metadata.llm_provider import ConfiguredEndpoint, load_configured_endpoints
+
+
+def _env(**extra):
+    return {
+        "LLM_DECISION_BASE_URL": "https://generativelanguage.googleapis.com/v1beta",
+        "LLM_DECISION_MODEL": "gemini-decision-2",
+        "LLM_DECISION_API": "decisions",
+        "LLM_DECISION_API_KEY": "primary-secret",
+        **extra,
+    }
+
+
+def _configure(monkeypatch, endpoints):
+    for index, key in enumerate((llm.PREFERRED, llm.FALLBACK)):
+        if index < len(endpoints):
+            endpoint = endpoints[index]
+            info = {
+                "base_url": endpoint.base_url,
+                "model": endpoint.model,
+                "endpoint": endpoint,
+                "client": endpoint,
+            }
+        else:
+            info = {"base_url": "", "model": None, "client": None, "disabled": True}
+        monkeypatch.setitem(llm.CLIENTS, key, info)
+    monkeypatch.setattr(llm, "active_client_key", None)
+    monkeypatch.setattr(llm, "_active_client_model", None)
+    monkeypatch.setattr(llm, "SMART_COMPARE_CACHE", {})
+
+
+def _response(status, payload=None, headers=None):
+    return SimpleNamespace(
+        status_code=status, ok=200 <= status < 300,
+        headers=headers or {}, json=lambda: payload,
+    )
+
+
+def _answer(probability):
+    return {
+        "answers": {"same_movie": {"type": "noul", "noul": probability}},
+        "usage": {"total_tokens": 110},
+    }
+
+
+def test_legacy_config_remains_the_default_and_partial_config_fails():
+    assert load_configured_endpoints({"OLLAMA_MODEL": "local"}) is None
+    with pytest.raises(ValueError, match="API must be"):
+        load_configured_endpoints({"LLM_DECISION_MODEL": "gemini-decision-2"})
+    with pytest.raises(ValueError, match="API_KEY"):
+        load_configured_endpoints({**_env(), "LLM_DECISION_API_KEY": ""})
+    with pytest.raises(ValueError, match="API must be"):
+        load_configured_endpoints({"LLM_DECISION_FALLBACK_MODEL": "gemini-decision-2"})
+
+
+def test_fresh_consumer_import_uses_explicit_config_without_legacy_fallback():
+    env = {key: value for key, value in os.environ.items() if not key.startswith("LLM_DECISION_")}
+    env.update(_env(OLLAMA_MODEL="old-model", OLLAMA_BASE_URL_FALLBACK="http://old-fallback/v1"))
+    code = (
+        "from movie_metadata import DEEPMODEL; from movie_metadata import llm; "
+        "assert DEEPMODEL == 'gemini-decision-2'; "
+        "assert llm.CLIENTS[llm.PREFERRED]['endpoint'].api == 'decisions'; "
+        "assert llm.CLIENTS[llm.FALLBACK]['disabled']; "
+        "assert llm.ensure_llm_preflight(DEEPMODEL) == llm.PREFERRED"
+    )
+    subprocess.run([sys.executable, "-c", code], env=env, check=True, capture_output=True, text=True)
+
+
+def test_decisions_preflight_and_request_without_fallback_or_model_prompt(monkeypatch):
+    endpoints = load_configured_endpoints(_env(LLM_DECISION_RPM="200"))
+    assert endpoints is not None
+    _configure(monkeypatch, endpoints)
+    calls = []
+
+    def post(url, json, headers, timeout):
+        calls.append((url, json, headers, timeout))
+        return _response(200, _answer(0.82))
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    monkeypatch.setattr(llm, "DEEPMODEL", "gemini-decision-2")
+    assert llm.ensure_llm_preflight("gemini-decision-2") == llm.PREFERRED
+    assert not calls
+    score, explanation = llm.smart_compare_cached(
+        "This description has more than ten words about a character and an event.",
+        "Another description has more than ten words about the same character and event.",
+    )
+    assert score == 0.82
+    assert "Decisions API probability" in explanation
+    url, body, headers, timeout = calls[0]
+    assert url.endswith("/v1beta/decisions")
+    assert body["model"] == "gemini-decision-2"
+    assert body["questions"]["same_movie"]["type"] == "noul"
+    assert headers["x-goog-api-key"] == "primary-secret"
+    assert timeout == 30
+
+
+def test_429_uses_separately_configured_fallback_without_logging_keys(monkeypatch, capsys):
+    endpoints = load_configured_endpoints(_env(
+        LLM_DECISION_FALLBACK_API="decisions",
+        LLM_DECISION_FALLBACK_BASE_URL="https://example.test/v1beta",
+        LLM_DECISION_FALLBACK_MODEL="gemini-decision-1",
+        LLM_DECISION_FALLBACK_API_KEY="fallback-secret",
+    ))
+    assert endpoints is not None
+    _configure(monkeypatch, endpoints)
+    calls = []
+
+    def post(url, json, headers, timeout):
+        calls.append((url, json["model"], headers["x-goog-api-key"]))
+        if len(calls) == 1:
+            return _response(429, headers={"Retry-After": "30"})
+        return _response(200, _answer(0.91))
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    result = llm.run_llm("gemini-decision-2", llm._deep_prompt_for_model, "two movie plots")
+    assert result[1] == "stop"
+    assert result[4] == "gemini-decision-1"
+    assert [call[1] for call in calls] == ["gemini-decision-2", "gemini-decision-1"]
+    assert llm.active_client_key == llm.FALLBACK
+    assert not endpoints[0].available()
+    output = capsys.readouterr().out
+    assert "primary-secret" not in output
+    assert "fallback-secret" not in output
+
+
+@pytest.mark.parametrize("score", [-0.1, 1.1, float("nan"), True, "0.9"])
+def test_invalid_probability_is_not_accepted(monkeypatch, score):
+    endpoint = load_configured_endpoints(_env())[0]
+    monkeypatch.setattr(llm.requests, "post", lambda *args, **kwargs: _response(200, _answer(score)))
+    with pytest.raises(RuntimeError, match="Invalid Decisions API response"):
+        endpoint.decisions("plots")
+
+
+def test_local_request_limit_routes_to_fallback(monkeypatch):
+    endpoints = load_configured_endpoints(_env(
+        LLM_DECISION_RPM="1",
+        LLM_DECISION_FALLBACK_API="decisions",
+        LLM_DECISION_FALLBACK_BASE_URL="https://example.test/v1beta",
+        LLM_DECISION_FALLBACK_MODEL="gemini-decision-1",
+        LLM_DECISION_FALLBACK_API_KEY="fallback-secret",
+    ))
+    assert endpoints is not None
+    _configure(monkeypatch, endpoints)
+    calls = []
+    monkeypatch.setattr(
+        llm.requests, "post",
+        lambda url, json, headers, timeout: (calls.append(json["model"]) or _response(200, _answer(0.8))),
+    )
+    llm.run_llm("gemini-decision-2", llm._deep_prompt_for_model, "first")
+    llm.run_llm("gemini-decision-2", llm._deep_prompt_for_model, "second")
+    assert calls == ["gemini-decision-2", "gemini-decision-1"]
+
+
+def test_provider_failure_is_not_cached(monkeypatch):
+    endpoints = load_configured_endpoints(_env())
+    assert endpoints is not None
+    _configure(monkeypatch, endpoints)
+    monkeypatch.setattr(llm, "DEEPMODEL", "gemini-decision-2")
+    monkeypatch.setattr(llm.requests, "post", lambda *args, **kwargs: _response(503))
+    text = "This is a plot description with enough meaningful words for the comparison."
+    score, explanation = llm.smart_compare_cached(text, text)
+    assert score == 0.0
+    assert explanation.startswith("LLM error:")
+    assert not llm.SMART_COMPARE_CACHE
+
+
+def test_fallback_from_decisions_to_openai_uses_fallback_model_and_prompt(monkeypatch):
+    endpoints = load_configured_endpoints(_env(
+        LLM_DECISION_FALLBACK_API="openai",
+        LLM_DECISION_FALLBACK_BASE_URL="https://example.test/v1",
+        LLM_DECISION_FALLBACK_MODEL="gemini-chat",
+        LLM_DECISION_FALLBACK_API_KEY="fallback-secret",
+    ))
+    assert endpoints is not None
+    _configure(monkeypatch, endpoints)
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Score: 0.9"), finish_reason="stop")],
+            usage=SimpleNamespace(total_tokens=50),
+        )
+
+    endpoints[1].client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(llm.requests, "post", lambda *args, **kwargs: _response(429))
+    llm.ensure_llm_preflight("gemini-decision-2")
+    content, finish, _, _, model = llm.run_llm("gemini-decision-2", llm._deep_prompt_for_model, "plots")
+    assert (content, finish, model) == ("Score: 0.9", "stop", "gemini-chat")
+    assert calls[0]["messages"][0]["content"] == llm._deep_prompt_for_model("gemini-chat")
+    assert calls[0]["timeout"] == 30
+
+
+def test_openai_invalid_score_falls_back_to_decisions(monkeypatch):
+    env = {
+        "LLM_DECISION_API": "openai",
+        "LLM_DECISION_BASE_URL": "https://example.test/v1",
+        "LLM_DECISION_MODEL": "gemini-chat",
+        "LLM_DECISION_API_KEY": "primary-secret",
+        "LLM_DECISION_FALLBACK_API": "decisions",
+        "LLM_DECISION_FALLBACK_BASE_URL": "https://example.test/v1beta",
+        "LLM_DECISION_FALLBACK_MODEL": "gemini-decision-2",
+        "LLM_DECISION_FALLBACK_API_KEY": "fallback-secret",
+    }
+    endpoints = load_configured_endpoints(env)
+    assert endpoints is not None
+    _configure(monkeypatch, endpoints)
+    result = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="No score"), finish_reason="stop")],
+        usage=SimpleNamespace(total_tokens=5),
+    )
+    endpoints[0].client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: result))
+    )
+    monkeypatch.setattr(llm.requests, "post", lambda *args, **kwargs: _response(200, _answer(0.7)))
+    content, finish, _, _, model = llm.run_llm("gemini-chat", llm._deep_prompt_for_model, "plots")
+    assert finish == "stop"
+    assert "Score: 0.7" in content
+    assert model == "gemini-decision-2"
+
+
+def test_benchmark_reads_saved_plot_pair(tmp_path):
+    from tools.compare_decision_scores import read_case
+
+    report = tmp_path / "example.plot.txt"
+    nfo = "One two three four five six seven eight nine ten eleven twelve."
+    txt = "First second third fourth fifth sixth seventh eighth ninth tenth eleventh."
+    report.write_text(
+        f"header\n#####\nNFO:\n{nfo}\n______\n\nTXT:\n{txt}\n#####\n\n"
+        "End of Plot\n\nsimilarity_score:0.8000\nexplanation:stored\n",
+        encoding="utf-8",
+    )
+    assert read_case(report) == (nfo, txt, 0.8)
+    report.write_text("similarity_score:\nexplanation:no score\n", encoding="utf-8")
+    assert read_case(report) is None

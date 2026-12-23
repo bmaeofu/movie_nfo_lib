@@ -88,6 +88,26 @@ def test_report_names_model_used_on_fallback_instance(tmp_path, monkeypatch):
     assert "token=hidden" not in report
     assert f"Used Model: {fallback_model}" in report.splitlines()[0]
 
+
+def test_cached_comparison_reports_original_instance_after_router_switch(tmp_path, monkeypatch):
+    root, base = _write_inputs(tmp_path, cached_score=False)
+    monkeypatch.setattr(llm, "active_client_key", llm.FALLBACK)
+    monkeypatch.setitem(llm.CLIENTS[llm.PREFERRED], "base_url", "https://primary.example/v1")
+    monkeypatch.setattr(
+        llm,
+        "smart_compare_cached",
+        lambda *_args, **_kwargs: (
+            0.95,
+            f"Deep model used: original-model\nDeep instance used: {llm.PREFERRED}\n",
+        ),
+    )
+    outfile = io.StringIO()
+    llm.compare_nfo_with_external(root, base, outfile, io.StringIO(), _config())
+    header = (tmp_path / "La main du diable.plot.txt").read_text(encoding="utf-8").splitlines()[0]
+    assert f"Used Instance: {llm.PREFERRED}" in header
+    assert "Used Model: original-model" in header
+    assert "url=https://primary.example/v1" in outfile.getvalue()
+
 def test_cached_nfo_score_reports_persisted_origin_model(tmp_path, monkeypatch):
     root, base = _write_inputs(tmp_path, cached_score=True)
     ET.SubElement(root, "plot_sim_score_model").text = "gemma3:4b-it-q4_K_M"

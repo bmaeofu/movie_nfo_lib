@@ -54,7 +54,7 @@ else:
 
 # FASTMODEL = "llama3:8b-instruct-q4_0"
 FASTMODEL: str | None = None
-DEEPMODEL: str | None = os.environ.get("OLLAMA_MODEL", "") or None
+DEEPMODEL: str | None = os.environ.get("LLM_DECISION_MODEL", "") or os.environ.get("OLLAMA_MODEL", "") or None
 # DEEPMODEL = "DeepSeek-R1:14B"
 
 max_tokens_fast: int = 50

@@ -5,6 +5,7 @@ Extracted from add_rating.py on add_rating_mod branch.
 
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -54,6 +55,7 @@ from movie_metadata.metadata import (
     extract_txt_meta_year_and_countries,
     split_country_list,
 )
+from movie_metadata.llm_provider import ConfiguredEndpoint, DECISION_QUESTION, load_configured_endpoints
 
 # ---------------------------------------------------------------------------
 # Client meta info for probes and selection
@@ -73,6 +75,22 @@ CLIENTS: dict[str, dict[str, Any]] = {
 }
 PREFERRED: str = "ollama_instance"
 FALLBACK: str = "fallback_ollama_instance"
+
+_configured_endpoints = load_configured_endpoints(os.environ)
+if _configured_endpoints is not None:
+    for _index, _key in enumerate((PREFERRED, FALLBACK)):
+        if _index < len(_configured_endpoints):
+            _endpoint = _configured_endpoints[_index]
+            CLIENTS[_key] = {
+                "base_url": _endpoint.base_url,
+                "model": _endpoint.model,
+                "client": _endpoint,
+                "endpoint": _endpoint,
+            }
+        else:
+            CLIENTS[_key] = {"base_url": "", "model": None, "client": None, "disabled": True}
+    del _index, _key, _endpoint
+del _configured_endpoints
 
 
 def model_for_client(client_key: str | None, requested_model: str | None = None) -> str | None:
@@ -115,6 +133,16 @@ def describe_llm_instances(requested_model: str | None = None, timeout: float = 
     parts = []
     for key, info in CLIENTS.items():
         instance_model = model_for_client(key, requested_model)
+        endpoint = info.get("endpoint")
+        if isinstance(endpoint, ConfiguredEndpoint):
+            parts.append(
+                f"{key} (api={endpoint.api} url={_client_url_for_log(key)} "
+                f"model={instance_model or '-'}): configured=True available={endpoint.available()}"
+            )
+            continue
+        if info.get("disabled"):
+            parts.append(f"{key}: configured=False")
+            continue
         probe = check_ollama_instance_and_model(
             info.get("base_url", ""),
             model=instance_model,
@@ -320,8 +348,11 @@ def check_ollama_instance_and_model(base_url: str, model: str | None = None, api
 
 def is_instance_available(client_key: str, model: str | None, timeout: float = LLM_TIMEOUT) -> bool:
     info = CLIENTS.get(client_key)
-    if not info:
+    if not info or info.get("disabled"):
         return False
+    endpoint = info.get("endpoint")
+    if isinstance(endpoint, ConfiguredEndpoint):
+        return endpoint.available()
     # Instanz-eigenes Modell prüfen, nicht das Rollen-Modell.
     model = model_for_client(client_key, model)
     normalized_model = _normalize_model_name(model)
@@ -408,7 +439,8 @@ def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str
     global active_client_key, _active_client_model
     with _active_client_lock:
         for client_key in (PREFERRED, FALLBACK):
-            _deep_prompt_for_model(model_for_client(client_key, model))
+            if not CLIENTS[client_key].get("disabled"):
+                _prompt_for_client(client_key, model)
         if active_client_key is not None and _active_client_model == model:
             return active_client_key
         selected = select_client(PREFERRED, FALLBACK, model=model, timeout=timeout)
@@ -642,6 +674,13 @@ def _deep_prompt_for_model(model: str | None) -> str:
     return _SCORE_PROMPTS[prompt_id]
 
 
+def _prompt_for_client(client_key: str, model: str | None) -> str:
+    endpoint = CLIENTS[client_key].get("endpoint")
+    if isinstance(endpoint, ConfiguredEndpoint) and endpoint.api == "decisions":
+        return DECISION_QUESTION
+    return _deep_prompt_for_model(model_for_client(client_key, model))
+
+
 def _resolve_system_prompt(
     system_prompt: str | Callable[[str | None], str], model: str | None
 ) -> str:
@@ -737,23 +776,65 @@ def run_llm(
     # Modell der gewählten Instanz verwenden (z. B. anderes Modell auf der Fallback-Instanz).
     effective_model = model_for_client(client_key, model) or model
     if system_prompt is _deep_prompt_for_model:
-        _deep_prompt_for_model(effective_model)
+        _prompt_for_client(client_key, model)
 
     def _call(use_reasoning_effort: bool):
-        if OLLAMA_NUM_CTX is not None:
-            call_fn = lambda c, m: _native_ollama_chat(
-                c,
-                m,
-                system_prompt,
-                prompt,
-                max_tokens,
-                use_reasoning_effort and _REASONING_EFFORT_SUPPORTED,
-            )
-        else:
+        def call_fn(c, m):
+            if isinstance(c, ConfiguredEndpoint):
+                if c.api == "decisions":
+                    return c.decisions(prompt)
+                estimated = max(1, (len(str(prompt)) + len(_resolve_system_prompt(system_prompt, m))) // 3 + max_tokens)
+                event = c.reserve(estimated)
+                try:
+                    if c.api == "ollama" and OLLAMA_NUM_CTX is not None:
+                        result = _native_ollama_chat(
+                            c.client, m, system_prompt, prompt, max_tokens,
+                            use_reasoning_effort and _REASONING_EFFORT_SUPPORTED,
+                            timeout=c.timeout,
+                        )
+                    else:
+                        options = {}
+                        if c.api == "ollama" and use_reasoning_effort and LLM_REASONING_EFFORT and _REASONING_EFFORT_SUPPORTED:
+                            options["reasoning_effort"] = LLM_REASONING_EFFORT
+                        result = c.client.chat.completions.create(
+                            model=m, temperature=0, max_tokens=max_tokens, timeout=c.timeout,
+                            messages=[
+                                {"role": "system", "content": _resolve_system_prompt(system_prompt, m)},
+                                {"role": "user", "content": prompt},
+                            ],
+                            **options,
+                        )
+                    choice = result.choices[0]
+                    if getattr(choice, "finish_reason", None) == "stop":
+                        match = re.search(r"Score:\s*([0-9.]+)", _choice_content(choice))
+                        if match is None:
+                            raise ValueError("missing score")
+                        value = float(match.group(1))
+                        if not math.isfinite(value) or not 0 <= value <= 1:
+                            raise ValueError("invalid score")
+                except PromptConfigurationError:
+                    raise
+                except Exception as exc:
+                    if getattr(exc, "status_code", None) == 429:
+                        headers = getattr(getattr(exc, "response", None), "headers", {}) or {}
+                        c.rate_limited(headers.get("Retry-After"))
+                    if c.api == "ollama" and "does not support thinking" in str(exc).lower():
+                        raise RuntimeError("model does not support thinking") from None
+                    raise RuntimeError(f"Configured {c.api} request failed ({type(exc).__name__})") from None
+                usage = getattr(result, "usage", None)
+                tokens = getattr(usage, "total_tokens", None)
+                if isinstance(tokens, int):
+                    c.record_tokens(event, tokens)
+                return result
+            if OLLAMA_NUM_CTX is not None:
+                return _native_ollama_chat(
+                    c, m, system_prompt, prompt, max_tokens,
+                    use_reasoning_effort and _REASONING_EFFORT_SUPPORTED,
+                )
             extra = {}
             if use_reasoning_effort and LLM_REASONING_EFFORT and _REASONING_EFFORT_SUPPORTED:
                 extra["reasoning_effort"] = LLM_REASONING_EFFORT
-            call_fn = lambda c, m: c.chat.completions.create(
+            return c.chat.completions.create(
                 model=m,
                 temperature=0,
                 max_tokens=max_tokens,
@@ -826,6 +907,7 @@ def run_llm(
     elif finish_reason == "stop":
         deep_score, _ = extract_score_and_expl(content)
     used = active_client_key or client_key
+    effective_model = model_for_client(used, model) or effective_model
     used_url = _client_url_for_log(used)
     print(f"LLM model={effective_model} (requested={model}) used={used} url={used_url} elapsed={elapsed:.3f}s tokens passed={max_tokens} tokens used={tokens_used} finish={finish_reason} result={deep_score}")
     return content, finish_reason, (tokens_used or 0), elapsed, effective_model
@@ -919,7 +1001,9 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
     """Compare plot descriptions using the system prompt for the effective model.
 
     Prompt resolution happens for each actual request, so request-level fallback
-    uses the alternate model's prompt as well.
+    uses the alternate model's prompt as well. A Decisions endpoint returns its
+    same-film probability directly on the existing score scale; the existing
+    thresholds have not been calibrated for that probability.
     """
     prompt = f"""
     NFO:
@@ -948,6 +1032,8 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
             cfg=cfg,
         )
         t_elapsed_deep = time.perf_counter() - t_start_deep
+        if isinstance(finish_reason_deep, str) and finish_reason_deep.startswith("error:"):
+            return 0.0, f"LLM error: {finish_reason_deep}"
         deep_score, explanation = extract_score_and_expl(raw_deep)
     except PromptConfigurationError:
         raise
@@ -955,8 +1041,10 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
         return 0.0, f"LLM error: {e}"
 
     # --- Step 3: Erklärung zusammenfassen ---
+    used_model = model_for_client(active_client_key, DEEPMODEL)
     explanation = (
-        f"Deep model used: {DEEPMODEL}\n"
+        f"Deep model used: {used_model}\n"
+        f"Deep instance used: {active_client_key}\n"
         f"Deep model tokens_passed: {cfg.max_tokens_deep}\n"
         f"Deep model explanation: {explanation}\n"
         f"Deep model finish reason: {finish_reason_deep}\n"
@@ -979,17 +1067,26 @@ def _smart_compare_cache_key(nfo: str | None, txt: str | None, cfg: RunConfig | 
     txt_hash = hashlib.sha256(txt_text.encode("utf-8", errors="surrogatepass")).hexdigest()
     prompt_hash = hashlib.sha256(
         "\0".join(
-            (
-                _deep_prompt_for_model(model_for_client(PREFERRED, DEEPMODEL)),
-                _deep_prompt_for_model(model_for_client(FALLBACK, DEEPMODEL)),
-            )
+            _prompt_for_client(key, DEEPMODEL)
+            for key in (PREFERRED, FALLBACK)
+            if not CLIENTS[key].get("disabled")
         ).encode("utf-8")
     ).hexdigest()
+    endpoint_identity = tuple(
+        (
+            info["endpoint"].api,
+            info["endpoint"].base_url,
+            hashlib.sha256(info["endpoint"].api_key.encode("utf-8")).hexdigest(),
+        )
+        for info in (CLIENTS[PREFERRED], CLIENTS[FALLBACK])
+        if isinstance(info.get("endpoint"), ConfiguredEndpoint)
+    )
     return (
         DEEPMODEL,
         model_for_client(PREFERRED, DEEPMODEL),
         model_for_client(FALLBACK, DEEPMODEL),
         prompt_hash,
+        endpoint_identity,
         int(getattr(cfg, "max_tokens_deep", max_tokens_deep_expl) or max_tokens_deep_expl),
         nfo_hash,
         len(nfo_text),
@@ -1016,6 +1113,8 @@ def smart_compare_cached(nfo, txt, cfg: RunConfig | None = None):
             return cached_score, cached_explanation
 
     score, explanation = smart_compare(nfo_text, txt_text, cfg)
+    if isinstance(explanation, str) and explanation.startswith("LLM error:"):
+        return score, explanation
     with _smart_compare_cache_lock:
         SMART_COMPARE_CACHE[key] = {
             "nfo_text": nfo_text,
@@ -1062,11 +1161,13 @@ def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, p
     year_diff = None
     inst_text = f" Used Instance: {used_instance}" if used_instance else ""
     url_text = f" Used URL: {_client_url_for_log(used_instance)}" if used_instance else ""
+    endpoint = (CLIENTS.get(used_instance) or {}).get("endpoint")
+    api_text = f" Used API: {endpoint.api}" if isinstance(endpoint, ConfiguredEndpoint) else ""
     model_text = f" Used Model: {used_model}" if used_model else ""
     if FASTMODEL:
-        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Fast Model: " + (FASTMODEL or "") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + url_text + model_text + "\n"
+        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Fast Model: " + (FASTMODEL or "") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + url_text + api_text + model_text + "\n"
     else:
-        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + url_text + model_text + "\n"
+        header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + url_text + api_text + model_text + "\n"
 
     if similarity_score is not None:
         try:
@@ -1750,11 +1851,8 @@ def compare_nfo_with_external(
                         plot_similarity_status = precomputed_plot_similarity_status
                 else:
                     plot_similarity_score, explanation = smart_compare_cached(plot_nfo, plot_txt, cfg)
-                    # record which instance was used for the LLM call
-                    try:
-                        used_inst = active_client_key
-                    except Exception:
-                        used_inst = None
+                    instance_match = re.search(r"^Deep instance used: (\S+)$", explanation or "", re.MULTILINE)
+                    used_inst = instance_match.group(1) if instance_match else active_client_key
                     inst_msg = f"LLM instance used: {used_inst} url={_client_url_for_log(used_inst)}"
                     print(inst_msg)
                     if outfile:
@@ -1770,8 +1868,10 @@ def compare_nfo_with_external(
                     if log_file:
                         log_file.write(timing_msg + "\n")
 
-                used_model = model_for_client(active_client_key, DEEPMODEL)
-                used_instance = active_client_key
+                instance_match = re.search(r"^Deep instance used: (\S+)$", explanation or "", re.MULTILINE)
+                used_instance = instance_match.group(1) if instance_match else active_client_key
+                model_match = re.search(r"^Deep model used: (.+)$", explanation or "", re.MULTILINE)
+                used_model = model_match.group(1) if instance_match and model_match else model_for_client(used_instance, DEEPMODEL)
                 if isinstance(explanation, str):
                     if explanation.startswith("LLM error:"):
                         plot_similarity_status = explanation

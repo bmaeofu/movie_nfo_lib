@@ -1,0 +1,6 @@
+Decide whether the NFO and TXT describe the exact same movie.
+Use specific matching characters and plot events as evidence, allowing for
+different languages, length, and detail. Shared genre or setting alone is
+not enough to establish a match. Do not invent missing details.
+
+Return only: Score: <number between 0.0 and 1.0>

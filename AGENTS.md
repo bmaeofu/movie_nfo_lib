@@ -79,6 +79,15 @@ generell und gehört ausschließlich hierher.
 
 ## 3. LLM-Client-Architektur (movie_metadata/llm.py)
 
+- Optional `LLM_DECISION_*` configures explicit primary/fallback endpoints with
+  `API=decisions|openai|ollama`; it replaces the legacy Ollama endpoint
+  configuration. Existing `OLLAMA_*`-only setups remain unchanged. See
+  `docs/llm-decision.md` for quota, cloud privacy and preflight semantics.
+- Google Decisions returns a same-film probability, used directly as the plot
+  score; existing thresholds are not yet calibrated for that model. Its typed
+  question does not use a model-specific text prompt. Endpoint rate counters
+  are process-local and protected by a lock; provider-side quotas remain
+  authoritative.
 - `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client", "model"}`; beide Keys sind
   OpenAI-kompatible Clients auf Ollama (`api_key` wörtlich `"ollama"`):
   `"ollama_instance"` (`OLLAMA_BASE_URL`) und `"fallback_ollama_instance"` (`OLLAMA_BASE_URL_FALLBACK`).
