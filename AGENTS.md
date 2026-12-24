@@ -153,7 +153,7 @@ folgende Aufrufe davon profitieren.
 Wenn das primäre Filter alle Kandidaten entfernt (oft durch geringe mehrsprachige Titel-Ähnlichkeit):
 1. Rohe TMDb-Ergebnisse ohne Titel-Ähnlichkeits-Filter neu bewerten.
 2. TMDb-Plot je Kandidat gegen die lokale `.txt`-Description via `smart_compare_cached()`.
-3. `plot_llm_threshold = 0.75`; nur Kandidaten darüber gehen in die volle Bewertung via `compare_nfo_with_external()`.
+3. `cfg.plot_llm_threshold` (Default `0.80`, konfigurierbar über `--plot-llm-threshold` in den Konsumenten); nur Kandidaten darüber gehen in die volle Bewertung via `compare_nfo_with_external()`.
 4. Log-Zeilen mit lesbarem Titel (nicht nur numerischer TMDb-ID).
 5. Titel-Enthält-Fallback nach erfolglosen Jahres-Offsets; Akzeptanzschwelle `low_score_threshold`.
 

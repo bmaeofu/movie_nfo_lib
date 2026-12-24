@@ -67,6 +67,7 @@ class RunConfig:
     max_days_plot: int | None = None
     low_score_threshold: float = 12.0
     year_diff_threshold: int = 3
+    plot_llm_threshold: float = 0.80  # min LLM plot similarity for relaxed fallback candidates
     plot_min_words: int = 10
     all_nfo_ok: bool = False
     nfostatus_reset: bool = False

@@ -315,9 +315,11 @@ def find_matching_candidate_with_year_fallback(
                         key=lambda item: float(item.get("_title_sim") or 0.0), reverse=True
                     )
                     if relaxed_list:
+                        plot_llm_threshold = float(getattr(cfg, "plot_llm_threshold", 0.80))
                         msg_relax = (
                             f"    -> Relaxed fallback applied: evaluating {len(relaxed_list)} raw TMDb candidate(s) "
-                            f"(title_sim retained only for ordering, not for filtering) via LLM plot similarity"
+                            f"(title_sim retained only for ordering, not for filtering) via LLM plot similarity "
+                            f"(threshold={plot_llm_threshold:.2f})"
                         )
                         print(msg_relax)
                         if outfile:
@@ -330,7 +332,6 @@ def find_matching_candidate_with_year_fallback(
                         # candidate TMDb plot with the .txt description. If plot_sim >=
                         # `plot_llm_threshold`, evaluate the candidate fully via
                         # `compare_nfo_with_external` and accept on nfo_score >= accept.
-                        plot_llm_threshold = 0.75
                         scoring_cfg = replace(cfg, write_plot_comparison_data=False, print_score=False)
                         devnull = open(os.devnull, 'w')
                         try:

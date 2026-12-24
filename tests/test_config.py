@@ -10,6 +10,12 @@ class TestRunConfigDefaults:
     def test_max_year_offset_can_be_overridden(self):
         assert RunConfig(max_year_offset=1).max_year_offset == 1
 
+    def test_plot_llm_threshold_default_is_0_80(self):
+        assert RunConfig().plot_llm_threshold == 0.80
+
+    def test_plot_llm_threshold_can_be_overridden(self):
+        assert RunConfig(plot_llm_threshold=0.7).plot_llm_threshold == 0.7
+
     def test_yearless_fallback_default_is_false(self):
         # Jahr-loser TMDB-Fallback ist default AUS (nur via --yearless-fallback aktivierbar).
         assert RunConfig().yearless_fallback is False
