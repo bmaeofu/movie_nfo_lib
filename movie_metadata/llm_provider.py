@@ -73,54 +73,184 @@ class ConfiguredEndpoint:
             with self._lock:
                 event[1] = float(tokens)
 
-    def rate_limited(self, retry_after: str | None) -> None:
+    def release(self, event: list[float]) -> None:
+        """Drop a reservation that never consumed provider quota."""
+        with self._lock:
+            try:
+                self._events.remove(event)
+            except ValueError:
+                pass
+
+    def wait_for_budget(self, estimated_tokens: int) -> list[float]:
+        """Reserve budget, waiting for rolling limits and cooldown to clear."""
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                self._events[:] = [
+                    event for event in self._events if now - event[0] < 86400
+                ]
+                if self.rpd is not None and len(self._events) >= self.rpd:
+                    raise RuntimeError(
+                        "Endpoint's process-local daily request limit reached"
+                    )
+                if now < self._cooldown_until:
+                    wait = min(self._cooldown_until - now, 5.0)
+                else:
+                    recent = [
+                        event for event in self._events if now - event[0] < 60
+                    ]
+                    tokens = max(1, int(estimated_tokens))
+                    if self.tpm is not None:
+                        tokens = min(tokens, self.tpm)
+                    if self.rpm is not None and len(recent) >= self.rpm:
+                        wait = min(max(0.2, 60.0 - (now - recent[0][0])), 5.0)
+                    elif (
+                        self.tpm is not None
+                        and sum(event[1] for event in recent) + tokens > self.tpm
+                    ):
+                        wait = min(max(0.2, 60.0 - (now - recent[0][0])), 5.0)
+                    else:
+                        event = [now, float(tokens)]
+                        self._events.append(event)
+                        return event
+            time.sleep(max(0.2, wait))
+
+    @staticmethod
+    def _retry_after_seconds(retry_after: str | None) -> float:
         try:
             delay = max(1.0, float(retry_after or 60))
             if not math.isfinite(delay):
                 delay = 60.0
-        except ValueError:
+        except (TypeError, ValueError):
             delay = 60.0
+        return delay
+
+    def rate_limited(self, retry_after: str | None) -> None:
+        delay = self._retry_after_seconds(retry_after)
         with self._lock:
             self._cooldown_until = max(self._cooldown_until, time.monotonic() + delay)
 
+    def _decisions_request(
+        self,
+        input_text: str,
+        questions: Mapping[str, Any],
+        *,
+        wait: bool,
+        attempts: int,
+    ) -> tuple[dict[str, Any], int]:
+        body = {"model": self.model, "input": input_text, "questions": questions}
+        url = self.base_url.rstrip("/")
+        if not url.endswith("/decisions"):
+            url += "/decisions"
+        headers = {"x-goog-api-key": self.api_key}
+        estimated = max(
+            1, len(json.dumps(body, ensure_ascii=False)) // 3 + 1000
+        )
+        tries = max(1, int(attempts))
+        for attempt in range(tries):
+            event = (
+                self.wait_for_budget(estimated)
+                if wait
+                else self.reserve(estimated)
+            )
+            try:
+                response = requests.post(
+                    url,
+                    json=body,
+                    headers=headers,
+                    timeout=self.timeout,
+                )
+            except requests.RequestException as exc:
+                self.release(event)
+                raise RuntimeError(
+                    f"Decisions request failed ({type(exc).__name__})"
+                ) from None
+            response_headers = getattr(response, "headers", None) or {}
+            try:
+                retry_after = response_headers.get("Retry-After")
+            except AttributeError:
+                retry_after = None
+            if response.status_code == 429:
+                self.release(event)
+                self.rate_limited(retry_after)
+                if attempt + 1 >= tries:
+                    raise RuntimeError("Decisions API rate limited (429)")
+                if not wait:
+                    time.sleep(self._retry_after_seconds(retry_after) + 0.05)
+                continue
+            if response.status_code >= 400:
+                self.release(event)
+                raise RuntimeError(
+                    f"Decisions API returned HTTP {response.status_code}"
+                )
+            try:
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    raise ValueError("payload is not an object")
+                answers = payload.get("answers")
+                if not isinstance(answers, dict) or not answers:
+                    raise ValueError("answers missing")
+                usage = payload.get("usage")
+                tokens = 0
+                if isinstance(usage, dict):
+                    raw_tokens = usage.get("total_tokens", 0)
+                    if (
+                        isinstance(raw_tokens, (int, float))
+                        and not isinstance(raw_tokens, bool)
+                        and math.isfinite(raw_tokens)
+                        and raw_tokens > 0
+                    ):
+                        tokens = int(raw_tokens)
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise RuntimeError("Invalid Decisions API response") from exc
+            self.record_tokens(event, tokens)
+            return answers, tokens
+        raise RuntimeError("Decisions request failed")
+
+    def decisions_batch(
+        self,
+        input_text: str,
+        questions: Mapping[str, Any],
+        *,
+        wait: bool = False,
+        attempts: int = 1,
+    ) -> dict[str, Any]:
+        """POST one Decisions API batch and return its answers."""
+        answers, _tokens = self._decisions_request(
+            input_text,
+            questions,
+            wait=wait,
+            attempts=attempts,
+        )
+        return answers
+
     def decisions(self, prompt: str) -> Any:
-        body = {
-            "model": self.model,
-            "input": prompt,
-            "questions": {
+        answers, tokens = self._decisions_request(
+            prompt,
+            {
                 "same_movie": {
                     "type": "noul",
                     "instructions": DECISION_QUESTION,
                 }
             },
-        }
-        event = self.reserve(max(1, len(json.dumps(body, ensure_ascii=False)) // 3 + 1000))
-        url = self.base_url.rstrip("/")
-        if not url.endswith("/decisions"):
-            url += "/decisions"
+            wait=False,
+            attempts=1,
+        )
         try:
-            response = requests.post(
-                url, json=body, headers={"x-goog-api-key": self.api_key}, timeout=self.timeout
-            )
-        except requests.RequestException as exc:
-            raise RuntimeError(f"Decisions request failed ({type(exc).__name__})") from None
-        if response.status_code == 429:
-            self.rate_limited(response.headers.get("Retry-After"))
-        if not response.ok:
-            raise RuntimeError(f"Decisions API returned HTTP {response.status_code}")
-        try:
-            payload = response.json()
-            answer = payload["answers"]["same_movie"]
+            answer = answers["same_movie"]
+            if not isinstance(answer, dict):
+                raise ValueError("invalid answer")
             score = answer["noul"]
-            if answer.get("type") != "noul" or isinstance(score, bool) or not isinstance(score, (int, float)):
+            if (
+                answer.get("type") != "noul"
+                or isinstance(score, bool)
+                or not isinstance(score, (int, float))
+            ):
                 raise ValueError("invalid answer")
             if not math.isfinite(score) or not 0 <= score <= 1:
                 raise ValueError("probability out of range")
-            usage = payload.get("usage") or {}
-            tokens = int(usage.get("total_tokens") or 0)
-        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        except (ValueError, TypeError, KeyError) as exc:
             raise RuntimeError("Invalid Decisions API response") from exc
-        self.record_tokens(event, tokens)
         return SimpleNamespace(
             choices=[SimpleNamespace(
                 message=SimpleNamespace(

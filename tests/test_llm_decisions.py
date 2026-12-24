@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from movie_metadata import llm
-from movie_metadata.llm_provider import ConfiguredEndpoint, load_configured_endpoints
+from movie_metadata import llm_provider
+from movie_metadata.llm_provider import load_configured_endpoints
 
 
 def _env(**extra):
@@ -227,6 +228,103 @@ def test_openai_invalid_score_falls_back_to_decisions(monkeypatch):
     assert finish == "stop"
     assert "Score: 0.7" in content
     assert model == "gemini-decision-2"
+
+
+def test_decisions_batch_sends_arbitrary_questions_and_returns_answers(monkeypatch):
+    endpoint = load_configured_endpoints(_env())[0]
+    captured: dict[str, object] = {}
+
+    def post(url, json, headers, timeout):
+        captured.update(url=url, json=json, headers=headers, timeout=timeout)
+        return _response(
+            200,
+            {
+                "answers": {
+                    "1__fits": {"type": "noul", "noul": 0.8},
+                    "2__fits": {"type": "noul", "noul": 0.1},
+                },
+                "usage": {"total_tokens": 321},
+            },
+        )
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    answers = endpoint.decisions_batch(
+        "1. Film A",
+        {
+            "1__fits": {"type": "noul", "instructions": "Passt A?"},
+            "2__fits": {"type": "noul", "instructions": "Passt B?"},
+        },
+        wait=True,
+        attempts=1,
+    )
+    assert answers == {
+        "1__fits": {"type": "noul", "noul": 0.8},
+        "2__fits": {"type": "noul", "noul": 0.1},
+    }
+    assert captured["url"].endswith("/v1beta/decisions")
+    assert captured["json"]["model"] == "gemini-decision-2"
+    assert captured["json"]["questions"]["2__fits"]["type"] == "noul"
+    assert captured["headers"]["x-goog-api-key"] == "primary-secret"
+
+
+def test_decisions_batch_releases_budget_on_http_error(monkeypatch):
+    endpoint = load_configured_endpoints(_env(LLM_DECISION_RPM="1"))[0]
+    responses = [
+        _response(503),
+        _response(
+            200,
+            {
+                "answers": {"same_movie": {"type": "noul", "noul": 0.7}},
+                "usage": {"total_tokens": 11},
+            },
+        ),
+    ]
+
+    monkeypatch.setattr(
+        llm.requests,
+        "post",
+        lambda *args, **kwargs: responses.pop(0),
+    )
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        endpoint.decisions_batch("input", {"same_movie": {"type": "noul"}})
+    assert endpoint.decisions_batch("input", {"same_movie": {"type": "noul"}}) == {
+        "same_movie": {"type": "noul", "noul": 0.7}
+    }
+
+
+def test_decisions_batch_retries_429_and_waits_for_cooldown(monkeypatch):
+    endpoint = load_configured_endpoints(_env())[0]
+    clock = {"now": 0.0}
+    monkeypatch.setattr(llm_provider.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(
+        llm_provider.time,
+        "sleep",
+        lambda seconds: clock.__setitem__("now", clock["now"] + seconds),
+    )
+    calls: list[list[object]] = []
+
+    def post(url, json, headers, timeout):
+        calls.append(json["questions"]["1__fits"]["instructions"])
+        if len(calls) == 1:
+            return _response(429, headers={"Retry-After": "2"})
+        return _response(
+            200,
+            {
+                "answers": {"1__fits": {"type": "noul", "noul": 0.8}},
+                "usage": {"total_tokens": 11},
+            },
+        )
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    answers = endpoint.decisions_batch(
+        "1. Film A",
+        {"1__fits": {"type": "noul", "instructions": "Passt A?"}},
+        wait=True,
+        attempts=2,
+    )
+    assert answers["1__fits"]["noul"] == 0.8
+    assert len(calls) == 2
+    assert clock["now"] >= 2.0
 
 
 def test_benchmark_reads_saved_plot_pair(tmp_path):

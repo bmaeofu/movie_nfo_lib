@@ -48,6 +48,16 @@ calibrated for this model**. Previously stored NFO scores can still be reused
 by the normal NFO cache; switching models does not automatically invalidate
 them.
 
+Programmatic callers that need arbitrary Decisions questions can use
+`ConfiguredEndpoint.decisions_batch(input_text, questions, wait=False,
+attempts=1)`. It posts the given `input` and `questions` and returns the
+validated `answers` object. `wait=True` blocks on the endpoint's process-local
+RPM/TPM/RPD budget and cooldown instead of raising a local-limit error;
+`attempts > 1` retries 429 responses using `Retry-After`. Failed attempts
+release their local reservation, and successful responses adjust it to the
+reported `usage.total_tokens`. `ConfiguredEndpoint.decisions(prompt)` remains the
+single-question wrapper used for plot similarity.
+
 When an endpoint fails or reaches a local limit, the configured alternate is
 tried. A 429 temporarily cools down that endpoint, using `Retry-After` seconds
 when supplied, otherwise 60 seconds. Selection stays on the successful
