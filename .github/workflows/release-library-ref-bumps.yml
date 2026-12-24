@@ -18,6 +18,8 @@ jobs:
   bump-consumer-refs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      library_ref: ${{ steps.release.outputs.library_ref }}
     steps:
       - name: Check out movie_nfo_lib
         uses: actions/checkout@v6
@@ -171,5 +173,103 @@ jobs:
           title: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
           body: |
             Updates the pinned `movie-metadata` dependency to `${{ steps.release.outputs.library_ref }}`.
+
+            Triggered by the corresponding release tag in `movie_nfo_lib`.
+
+  bump-avior-dedup:
+    needs: bump-consumer-refs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Create scoped GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_BUMPER_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BUMPER_PRIVATE_KEY }}
+          owner: bmaeofu
+          repositories: avior-dedup
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check out avior-dedup
+        uses: actions/checkout@v6
+        with:
+          repository: bmaeofu/avior-dedup
+          ref: main
+          path: avior-dedup
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Update pinned library refs
+        working-directory: avior-dedup
+        env:
+          LIBRARY_REF: ${{ needs.bump-consumer-refs.outputs.library_ref }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          library_ref = os.environ["LIBRARY_REF"]
+          patterns = (
+              (
+                  Path("Dockerfile"),
+                  re.compile(r"(?m)^(ARG MOVIE_NFO_LIB_REF=)v[0-9]+\.[0-9]+\.[0-9]+$"),
+                  rf"\g<1>{library_ref}",
+              ),
+              (
+                  Path("pyproject.toml"),
+                  re.compile(
+                      r'(?m)^(movie-metadata = \{ git = "https://github\.com/bmaeofu/'
+                      r'movie_nfo_lib", tag = ")v[0-9]+\.[0-9]+\.[0-9]+(" \})$'
+                  ),
+                  rf"\g<1>{library_ref}\g<2>",
+              ),
+              (
+                  Path("README.md"),
+                  re.compile(r"(?m)(MOVIE_NFO_LIB_REF` \(image default `)v[0-9]+\.[0-9]+\.[0-9]+(`)"),
+                  rf"\g<1>{library_ref}\g<2>",
+              ),
+          )
+          for path, pattern, replacement in patterns:
+              contents = path.read_text(encoding="utf-8")
+              updated, count = pattern.subn(replacement, contents)
+              if count != 1:
+                  raise RuntimeError(f"Expected one library ref in {path}; found {count}")
+              path.write_text(updated, encoding="utf-8", newline="")
+          PY
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.14.0"
+
+      - name: Update uv lockfile
+        working-directory: avior-dedup
+        env:
+          UV_GIT_FETCH_WITH_CLI: "true"
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ github.token }}@github.com/bmaeofu/movie_nfo_lib.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/bmaeofu/movie_nfo_lib
+        run: uv lock --upgrade-package movie-metadata
+
+      - name: Open avior-dedup version PR
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          path: avior-dedup
+          base: main
+          branch: automation/movie-nfo-lib-${{ needs.bump-consumer-refs.outputs.library_ref }}
+          delete-branch: true
+          add-paths: |
+            Dockerfile
+            pyproject.toml
+            README.md
+            uv.lock
+          commit-message: Bump movie_nfo_lib to ${{ needs.bump-consumer-refs.outputs.library_ref }}
+          title: Bump movie_nfo_lib to ${{ needs.bump-consumer-refs.outputs.library_ref }}
+          body: |
+            Updates the pinned `movie-metadata` dependency to `${{ needs.bump-consumer-refs.outputs.library_ref }}`.
 
             Triggered by the corresponding release tag in `movie_nfo_lib`.

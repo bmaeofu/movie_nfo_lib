@@ -40,6 +40,10 @@ flowchart TD
   oder geschlossen wird.
 - `add-paths` begrenzt jeden PR auf die geänderte Datei (`Dockerfile` bzw.
   `pyproject.toml`).
+- `avior-dedup` wird in einem separaten Job aktualisiert: Dockerfile,
+  `pyproject.toml`, README und `uv.lock` werden zusammen angepasst. Die
+  GitHub-App benötigt dafür Zugriff auf `avior-dedup`; fehlt dieser, schlägt
+  nur dieser Job fehl und die übrigen Consumer-PRs bleiben erhalten.
 
 ## 3. Credentials
 
@@ -71,7 +75,8 @@ scheitert dann mit 404, obwohl die Installation existiert.
    | Neuer PR-Step | `create-pull-request` mit lokalem `path`, `base: main`, `branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}` und `add-paths` für die geänderte Datei |
 
    Derzeitige Ziele: `add_rating-ui` und `movie-scraper-ui` (je `Dockerfile`),
-   sowie `Avior-Mediamanagement` (`pyproject.toml`).
+   `Avior-Mediamanagement` (`pyproject.toml`) und `avior-dedup` (separater
+   Job für Dockerfile, `pyproject.toml`, README und `uv.lock`).
 
 3. **Ziel-Repo vorbereiten:** Auf `main` genau eine passende Pin-Zeile. Im
    Dockerfile: `ARG MOVIE_NFO_LIB_REF=…`; in `pyproject.toml`:
