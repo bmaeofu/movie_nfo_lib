@@ -46,6 +46,7 @@ ALL_SUFFIXES: tuple[str, ...] = (
     ".nfo",
     ".srt",
     ".ass",
+    ".vtt",
 )
 
 #: Extensions stripped repeatedly from a stem after the primary suffix match
