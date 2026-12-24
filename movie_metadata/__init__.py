@@ -8,6 +8,7 @@ Public modules:
     llm         — Ollama client, smart_compare, compare_nfo_with_external
     nfo_xml     — NFO/XML template loading, tag operations, persistence
     candidates  — TMDb candidate matching, year fallback, title-contains fallback
+    suffixes    — single source of truth for video and sibling filename suffixes
 """
 
 from movie_metadata.config import (
@@ -25,4 +26,4 @@ from movie_metadata.config import (
 )
 
 #: Uebernommen aus dem jeweiligen Git-Tag des Library-Repos; bei jedem Release bumpen.
-__version__ = "1.2.7"
+__version__ = "1.2.8"

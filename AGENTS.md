@@ -6,7 +6,8 @@
 - Install in applications via `pip install movie-metadata @ git+https://…@<tag>` (privates Git-Repo, Build-Arg `GIT_TOKEN`).
 - Releases: Ein Tag `vX.Y.Z` löst `.github/workflows/release-library-ref-bumps.yml` aus, das in den Consumer-Repos `ARG MOVIE_NFO_LIB_REF` per PR aktualisiert. Ablauf, Credentials und das Hinzufügen weiterer Consumer stehen in `docs/release-bumper.md`.
 - Importe aus dieser Library bleiben hier; Konsumenten kopieren keinen Library-Code. Verhaltens-Änderungen wirken auf ALLE Konsumenten und müssen mit dem Besitzer abgestimmt werden.
-- Module: `config.py` (RunConfig), `text_utils.py`, `metadata.py`, `apis.py`, `llm.py`, `nfo_xml.py`, `candidates.py`. `nfo_template.nfo` als Paket-Daten für die NFO-Erstellung.
+- Module: `config.py` (RunConfig), `text_utils.py`, `metadata.py`, `apis.py`, `llm.py`, `nfo_xml.py`, `candidates.py`, `suffixes.py`. `nfo_template.nfo` als Paket-Daten für die NFO-Erstellung.
+- Dateiendungen: `movie_metadata/suffixes.py` ist die **einzige** Definition aller Video- und Sibling-Suffixe (`ALL_SUFFIXES`, `VIDEO_SUFFIXES`, `STRIP_EXTENSIONS`, `match_suffix()`, `strip_to_stem()`). `ALL_SUFFIXES` ist deterministisch längste-zuerst sortiert (z. B. `.mkv.INFO.log` vor `.log`, `.plot.txt` vor `.txt`); diese Reihenfolge ist für Greedy-Matching Pflicht. `.mp2` ist reines Audio (wie `.ac3`) und kein Video-/Aufnahmeformat. Konsumenten (Dedup, Searchmove, Move Transcoded, Add Rating, Scraper) importieren ausschließlich diese Tabellen und definieren keine eigenen Kopien oder YAML-Listen.
 
 ## 2. Metadaten-Extraktion: Land & Jahr
 
