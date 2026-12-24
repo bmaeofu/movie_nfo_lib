@@ -9,6 +9,8 @@ Public modules:
     nfo_xml     — NFO/XML template loading, tag operations, persistence
     candidates  — TMDb candidate matching, year fallback, title-contains fallback
     suffixes    — single source of truth for video and sibling filename suffixes
+    moves       — the only movie move implementation (safe primitives,
+                  sibling sets, DVBviewer-compatible move/undo transactions)
 """
 
 from movie_metadata.config import (
@@ -26,4 +28,4 @@ from movie_metadata.config import (
 )
 
 #: Uebernommen aus dem jeweiligen Git-Tag des Library-Repos; bei jedem Release bumpen.
-__version__ = "1.2.9"
+__version__ = "1.3.0"
