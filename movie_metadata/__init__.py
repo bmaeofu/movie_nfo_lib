@@ -26,4 +26,4 @@ from movie_metadata.config import (
 )
 
 #: Uebernommen aus dem jeweiligen Git-Tag des Library-Repos; bei jedem Release bumpen.
-__version__ = "1.2.8"
+__version__ = "1.2.9"

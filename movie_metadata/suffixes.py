@@ -16,20 +16,20 @@ from __future__ import annotations
 
 import os
 
-#: Video container suffixes used to detect recordings/videos.
-#: Audio-only sidecars such as ``.mp2`` (MPEG audio, like ``.ac3``) are not
-#: recording/video containers; they remain in ALL_SUFFIXES as sibling files.
-VIDEO_SUFFIXES: tuple[str, ...] = (".mkv", ".ts", ".mpg", ".mp4")
+#: Video container suffixes used in the media library: native Avior-go
+#: recordings are ``.mkv``; external sources may contribute ``.mp4`` files.
+#: Recording-drive-only formats (``.ts``, ``.mpg``) and audio files (``.mp2``,
+#: like ``.ac3``) are not media-library videos and are deliberately absent.
+VIDEO_SUFFIXES: tuple[str, ...] = (".mkv", ".mp4")
 
-#: Every video and sibling suffix in deterministic longest-first order.
-#: Keep this order: e.g. ``.mp4.INFO.log``/``.batch.log``/``.plot.txt`` must
-#: precede ``.log``/``.txt`` for greedy suffix matching.
+#: Every media-library video and sibling suffix in deterministic
+#: longest-first order. Keep this order: e.g. ``.mp4.INFO.log``/
+#: ``.batch.log``/``.plot.txt`` must precede ``.log``/``.txt`` for greedy
+#: suffix matching.
 ALL_SUFFIXES: tuple[str, ...] = (
     "-landscape.jpg",
     ".mp4.INFO.log",
-    ".mp2.INFO.log",
     ".mkv.INFO.log",
-    ".ts.INFO.log",
     ".scrapefail",
     "-fanart.jpg",
     "-poster.jpg",
@@ -37,27 +37,20 @@ ALL_SUFFIXES: tuple[str, ...] = (
     ".batch.log",
     "-thumb.jpg",
     ".plot.txt",
-    ".mp2.log",
-    ".mpg.log",
     ".mkv.log",
     ".ttml",
     ".txt",
     ".log",
-    ".mp2",
     ".mp4",
     ".mkv",
-    ".mpg",
     ".nfo",
     ".srt",
     ".ass",
-    ".ts",
 )
 
 #: Extensions stripped repeatedly from a stem after the primary suffix match
 #: (e.g. ``movie.mkv.INFO`` -> ``movie``).
-STRIP_EXTENSIONS: frozenset[str] = frozenset(
-    {".info", ".mkv", ".ts", ".mpg", ".mp4", ".mp2", ".nfo"}
-)
+STRIP_EXTENSIONS: frozenset[str] = frozenset({".mkv", ".mp4", ".nfo"})
 
 
 def match_suffix(filename: str) -> tuple[str, str]:
