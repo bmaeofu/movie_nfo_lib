@@ -6,11 +6,14 @@ environment is not inherited. Keep API keys in the deployment's secret store.
 Enabling a cloud endpoint sends both plot descriptions to that provider.
 
 With no `LLM_DECISION_*` variables, existing `OLLAMA_*` settings and the
-existing Ollama selection and fallback remain unchanged. Explicit decision
-configuration replaces, rather than automatically combines with, those
-settings. Primary and optional fallback can each use `decisions`, `openai`
-(OpenAI-compatible chat completions) or `ollama`. No cloud endpoint is added
-automatically. Both models must be configured explicitly.
+existing Ollama selection and fallback remain unchanged. With explicit
+decision configuration, the explicit endpoint is primary; the local `OLLAMA_*`
+instances configured in `OLLAMA_BASE_URL`/`OLLAMA_MODEL` and
+`OLLAMA_BASE_URL_FALLBACK`/`OLLAMA_MODEL_FALLBACK` remain the fallback chain
+(`PREFERRED -> LOCAL_PREFERRED -> LOCAL_FALLBACK -> FALLBACK`). Primary and
+optional fallback can each use `decisions`, `openai` (OpenAI-compatible chat
+completions) or `ollama`. No cloud endpoint is added automatically. Both
+explicit models must be configured explicitly.
 
 Example (values and limits are examples, not provider guarantees):
 
@@ -58,9 +61,9 @@ release their local reservation, and successful responses adjust it to the
 reported `usage.total_tokens`. `ConfiguredEndpoint.decisions(prompt)` remains the
 single-question wrapper used for plot similarity.
 
-When an endpoint fails or reaches a local limit, the configured alternate is
-tried. A 429 temporarily cools down that endpoint, using `Retry-After` seconds
-when supplied, otherwise 60 seconds. Selection stays on the successful
+When an endpoint fails or reaches a local limit, the remaining fallback chain
+is tried. A 429 temporarily cools down that endpoint, using `Retry-After`
+seconds when supplied, otherwise 60 seconds. Selection stays on the successful
 fallback as in the existing run-level selection. The local RPM/TPM/RPD
 accounting is per endpoint and process, uses a rolling 24-hour day and
 estimated input tokens, and is lost on restart. It cannot coordinate other
@@ -68,9 +71,23 @@ consumers or enforce provider-wide or project-wide limits. Provider responses
 remain authoritative; separate keys can share a quota. Free-tier availability,
 limits and billing depend on the provider and account.
 
-Preflight validates configuration and prompts but does not send a cloud test
-request. HTTP authentication and model availability are checked on actual use.
-The existing caller must still enable plot similarity and call
+Preflight validates configuration and prompts and checks that a model is
+functional before processing:
+
+- Legacy/local Ollama candidates are checked via their `/models` endpoint
+  (and a tiny completion when no model list is returned).
+- A `decisions` endpoint receives one minimal authenticated `POST /decisions`
+  with the fixed input `"preflight"` and the typed same-movie question; this
+  verifies HTTP access, API key and response shape. It consumes one provider
+  request and one local budget event; no plot descriptions are sent.
+- An explicit `openai` or `ollama` endpoint receives a minimal 1-token
+  completion ping.
+
+The first functional candidate in the chain is pinned for the run. If the
+decisions endpoint fails its preflight, the local Ollama primary is checked,
+then the local Ollama fallback; if none is functional,
+`ensure_llm_preflight()` raises `RuntimeError` and the caller aborts before
+processing. Callers must still enable plot similarity and call
 `ensure_llm_preflight()` before processing.
 
 ## Comparing existing reports

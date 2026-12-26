@@ -64,16 +64,30 @@ def test_legacy_config_remains_the_default_and_partial_config_fails():
         load_configured_endpoints({"LLM_DECISION_FALLBACK_MODEL": "gemini-decision-2"})
 
 
-def test_fresh_consumer_import_uses_explicit_config_without_legacy_fallback():
+def test_fresh_consumer_import_uses_explicit_primary_and_local_fallback_chain():
     env = {key: value for key, value in os.environ.items() if not key.startswith("LLM_DECISION_")}
-    env.update(_env(OLLAMA_MODEL="old-model", OLLAMA_BASE_URL_FALLBACK="http://old-fallback/v1"))
-    code = (
-        "from movie_metadata import DEEPMODEL; from movie_metadata import llm; "
-        "assert DEEPMODEL == 'gemini-decision-2'; "
-        "assert llm.CLIENTS[llm.PREFERRED]['endpoint'].api == 'decisions'; "
-        "assert llm.CLIENTS[llm.FALLBACK]['disabled']; "
-        "assert llm.ensure_llm_preflight(DEEPMODEL) == llm.PREFERRED"
-    )
+    env.update(_env(
+        OLLAMA_MODEL="spark-x2.5-4b-ctx8k-temp0",
+        OLLAMA_BASE_URL_FALLBACK="http://old-fallback/v1",
+    ))
+    code = """
+from types import SimpleNamespace
+from movie_metadata import DEEPMODEL, llm
+assert DEEPMODEL == 'gemini-decision-2'
+assert llm.CLIENTS[llm.PREFERRED]['endpoint'].api == 'decisions'
+assert llm.CLIENTS[llm.FALLBACK]['disabled']
+assert llm.model_for_client(llm.LOCAL_FALLBACK, DEEPMODEL) == 'spark-x2.5-4b-ctx8k-temp0'
+llm.requests.post = lambda *args, **kwargs: SimpleNamespace(
+    status_code=503, headers={}, json=lambda: None,
+)
+llm.check_ollama_instance_and_model = lambda base_url, model=None, **kwargs: {
+    'instance_available': base_url.endswith('old-fallback/v1'),
+    'model_available': model == 'spark-x2.5-4b-ctx8k-temp0',
+    'models': [model] if model else [],
+    'latency_s': 0.0,
+}
+assert llm.ensure_llm_preflight(DEEPMODEL) == llm.LOCAL_FALLBACK
+"""
     subprocess.run([sys.executable, "-c", code], env=env, check=True, capture_output=True, text=True)
 
 
@@ -90,14 +104,22 @@ def test_decisions_preflight_and_request_without_fallback_or_model_prompt(monkey
     monkeypatch.setattr(llm.requests, "post", post)
     monkeypatch.setattr(llm, "DEEPMODEL", "gemini-decision-2")
     assert llm.ensure_llm_preflight("gemini-decision-2") == llm.PREFERRED
-    assert not calls
+    assert len(calls) == 1
+    preflight_url, preflight_body, preflight_headers, preflight_timeout = calls[0]
+    assert preflight_url.endswith("/v1beta/decisions")
+    assert preflight_body["input"] == "preflight"
+    assert preflight_body["model"] == "gemini-decision-2"
+    assert preflight_body["questions"]["same_movie"]["type"] == "noul"
+    assert preflight_headers["x-goog-api-key"] == "primary-secret"
+    assert preflight_timeout == 30
     score, explanation = llm.smart_compare_cached(
         "This description has more than ten words about a character and an event.",
         "Another description has more than ten words about the same character and event.",
     )
     assert score == 0.82
     assert "Decisions API probability" in explanation
-    url, body, headers, timeout = calls[0]
+    assert len(calls) == 2
+    url, body, headers, timeout = calls[1]
     assert url.endswith("/v1beta/decisions")
     assert body["model"] == "gemini-decision-2"
     assert body["questions"]["same_movie"]["type"] == "noul"
@@ -198,8 +220,9 @@ def test_fallback_from_decisions_to_openai_uses_fallback_model_and_prompt(monkey
     llm.ensure_llm_preflight("gemini-decision-2")
     content, finish, _, _, model = llm.run_llm("gemini-decision-2", llm._deep_prompt_for_model, "plots")
     assert (content, finish, model) == ("Score: 0.9", "stop", "gemini-chat")
-    assert calls[0]["messages"][0]["content"] == llm._deep_prompt_for_model("gemini-chat")
-    assert calls[0]["timeout"] == 30
+    assert calls[0]["messages"][0]["content"] == "ping"
+    assert calls[-1]["messages"][0]["content"] == llm._deep_prompt_for_model("gemini-chat")
+    assert calls[-1]["timeout"] == 30
 
 
 def test_openai_invalid_score_falls_back_to_decisions(monkeypatch):

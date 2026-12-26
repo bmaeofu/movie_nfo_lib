@@ -82,18 +82,26 @@ generell und gehört ausschließlich hierher.
 ## 3. LLM-Client-Architektur (movie_metadata/llm.py)
 
 - Optional `LLM_DECISION_*` configures explicit primary/fallback endpoints with
-  `API=decisions|openai|ollama`; it replaces the legacy Ollama endpoint
-  configuration. Existing `OLLAMA_*`-only setups remain unchanged. See
+  `API=decisions|openai|ollama`. Explicit endpoints are primary; the local
+  `OLLAMA_*` instances remain available as the fallback chain
+  (`PREFERRED -> LOCAL_PREFERRED -> LOCAL_FALLBACK -> FALLBACK`). Existing
+  `OLLAMA_*`-only setups remain unchanged (`PREFERRED -> FALLBACK`). See
   `docs/llm-decision.md` for quota, cloud privacy and preflight semantics.
 - Google Decisions returns a same-film probability, used directly as the plot
   score; existing thresholds are not yet calibrated for that model. Its typed
   question does not use a model-specific text prompt. Endpoint rate counters
   are process-local and protected by a lock; provider-side quotas remain
   authoritative.
-- `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client", "model"}`; beide Keys sind
+- `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client", "model"}`; die legacy Keys sind
   OpenAI-kompatible Clients auf Ollama (`api_key` wörtlich `"ollama"`):
   `"ollama_instance"` (`OLLAMA_BASE_URL`) und `"fallback_ollama_instance"` (`OLLAMA_BASE_URL_FALLBACK`).
-- `PREFERRED = "ollama_instance"`, `FALLBACK = "fallback_ollama_instance"`. Diese Keys sind hartcodiert — NIE umbenennen.
+  Bei expliziter `LLM_DECISION_*`-Konfiguration bleiben die lokalen Ollama-Instanzen
+  zusätzlich als `"local_ollama_instance"` (`LOCAL_PREFERRED`) und
+  `"local_fallback_ollama_instance"` (`LOCAL_FALLBACK`, `OLLAMA_MODEL_FALLBACK`
+  oder `OLLAMA_MODEL`) erhalten; ohne lokale URL/Modell werden sie nicht angelegt.
+- `PREFERRED = "ollama_instance"`, `FALLBACK = "fallback_ollama_instance"`; lokale
+  Fallback-Keys sind `LOCAL_PREFERRED = "local_ollama_instance"` und
+  `LOCAL_FALLBACK = "local_fallback_ollama_instance"`. Diese Keys sind hartcodiert — NIE umbenennen.
 - **Instanzabhängige Modelle:** jede Instanz kann ein eigenes Modell hosten —
   `"model"` = `OLLAMA_MODEL` bzw. `OLLAMA_MODEL_FALLBACK`. `model_for_client(client_key, requested)`
   liefert das Instanzmodell, sonst das angeforderte Rollen-Modell (bisheriges Verhalten).
@@ -103,11 +111,12 @@ generell und gehört ausschließlich hierher.
   (Antwort kann je Instanz abweichen). `describe_llm_models()` liefert `Instanz=Modell` für Logs.
 - Modelle: `DEEPMODEL` (env `OLLAMA_MODEL`) ist das angeforderte Rollen-Modell; `FASTMODEL` ist `None`
   (kein Fast-LLM-Call — der „FAST CHECK" in `smart_compare` ist nur eine Textlängenprüfung).
-- `get_client_for_call()` lazily selects the process's run client once; it does not re-probe or switch back to `PREFERRED` before each LLM request. `ensure_llm_preflight()` selects once before processing and is idempotent for that run/model. A failed LLM request may still trigger the existing one-call alternate-instance fallback.
+- `get_client_for_call()` lazily selects the process's run client once; it does not re-probe or switch back to `PREFERRED` before each LLM request. `ensure_llm_preflight()` selects the first functional candidate in `_candidate_client_keys()` once before processing and is idempotent for that run/model. A failed LLM request may still try the remaining candidates in chain order (`_llm_call_with_client_fallback()`).
+- `ensure_llm_preflight()` prüft die Kandidaten tatsächlich: Legacy-/lokale Ollama-Instanzen über `/models` (plus Modell-Match/Mini-Completion), explizite `ConfiguredEndpoint`s über einen echten Mini-Request (`API=decisions`: `POST /decisions` mit `input="preflight"`; `openai`/`ollama`: Mini-Completion-Ping). Ist kein Kandidat funktionsfähig, wirft es `RuntimeError`; Aufrufer müssen den Lauf davor abbrechen. Bei explizitem Chain-Modus wird pro Kandidat vor dem Probe das jeweilige Prompt-Mapping geprüft; ein ungemappter Kandidat wird übersprungen, und nur wenn kein Kandidat funktioniert, bricht der Preflight ab. Bei reinem Legacy-Modus werden weiterhin beide Prompt-Mappings vorab geprüft.
 - **Model-specific plot prompts:** `movie_metadata/llm_prompts.json` owns `default_prompt`, model-to-prompt assignments, and prompt-file references (`prompt_files`). Prompt text lives in UTF-8 plain-text files under `movie_metadata/prompts/*.txt`; edit or paste it directly in a text editor without JSON escaping. The Q5 and Q3 model mappings use `llama3_q5` and `llama31_q3`.
   `default_prompt` may be absent or empty; in that case every effective model on both instances must match an exact or prefix mapping. An unmapped model raises `PromptConfigurationError` during preflight (or before comparison for direct callers); never substitute another model's prompt or convert this configuration error to a zero score.
   `smart_compare()` resolves the prompt from the model passed to each actual request, including request-level fallback. `pyproject.toml` packages the JSON and text files, and `_smart_compare_cache_key()` hashes the configured prompt contents. Regression tests live in `tests/test_llm_instance_models.py`.
-- `ensure_llm_preflight()` validates prompt mappings for both possible instance models before processing, and must run before processing when plot comparison is enabled. Never bypass it.
+- `ensure_llm_preflight()` muss vor der Verarbeitung laufen, wenn Plot-Vergleich aktiv ist, und darf nie umgangen werden. Legacy validiert beide Prompt-Mappings vorab; im expliziten Chain-Modus wird jeder Kandidat vor seinem Probe validiert (siehe oben). Ein ungemapptes Modell wird nie durch ein anderes Modell-Prompt ersetzt.
 - `LLM_TIMEOUT` (env `ADD_RATING_LLM_TIMEOUT`, Default `2.0`), `DEBUG_LLM_SELECTION` (env `ADD_RATING_DEBUG_LLM=1`).
 - `LLM_REASONING_EFFORT` (env `OLLAMA_REASONING_EFFORT`): steuert das Modell-Denken über die
   OpenAI-kompatible Schnittstelle. `none` schaltet Reasoning ab — bei Thinking-Modellen

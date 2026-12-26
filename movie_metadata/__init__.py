@@ -5,7 +5,7 @@ Public modules:
     text_utils  — read_text, normalize_title, similarity, parse_runtime
     metadata    — .txt/.log extractors, country normalization, episode detection
     apis        — TMDb/OMDb API wrappers
-    llm         — Ollama client, smart_compare, compare_nfo_with_external
+    llm         — preflight/endpoint selection (Decisions + local Ollama), smart_compare, compare_nfo_with_external
     nfo_xml     — NFO/XML template loading, tag operations, persistence
     candidates  — TMDb candidate matching, year fallback, title-contains fallback
     suffixes    — single source of truth for video and sibling filename suffixes
@@ -28,4 +28,4 @@ from movie_metadata.config import (
 )
 
 #: Uebernommen aus dem jeweiligen Git-Tag des Library-Repos; bei jedem Release bumpen.
-__version__ = "1.3.0"
+__version__ = "1.4.0"

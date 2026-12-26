@@ -60,21 +60,24 @@ from movie_metadata.llm_provider import ConfiguredEndpoint, DECISION_QUESTION, l
 # ---------------------------------------------------------------------------
 # Client meta info for probes and selection
 # ---------------------------------------------------------------------------
+PREFERRED: str = "ollama_instance"
+FALLBACK: str = "fallback_ollama_instance"
+LOCAL_PREFERRED: str = "local_ollama_instance"
+LOCAL_FALLBACK: str = "local_fallback_ollama_instance"
+
 CLIENTS: dict[str, dict[str, Any]] = {
-    "ollama_instance": {
+    PREFERRED: {
         "base_url": os.environ.get("OLLAMA_BASE_URL", ""),
         "api_key": "ollama",
         # Instanz-eigenes Modell (Rollen-Modell bleibt Default, siehe model_for_client()).
         "model": os.environ.get("OLLAMA_MODEL", "") or None,
     },
-    "fallback_ollama_instance": {
+    FALLBACK: {
         "base_url": os.environ.get("OLLAMA_BASE_URL_FALLBACK", ""),
         "api_key": "ollama",
         "model": os.environ.get("OLLAMA_MODEL_FALLBACK", "") or None,
     },
 }
-PREFERRED: str = "ollama_instance"
-FALLBACK: str = "fallback_ollama_instance"
 
 _configured_endpoints = load_configured_endpoints(os.environ)
 if _configured_endpoints is not None:
@@ -89,8 +92,47 @@ if _configured_endpoints is not None:
             }
         else:
             CLIENTS[_key] = {"base_url": "", "model": None, "client": None, "disabled": True}
-    del _index, _key, _endpoint
+    # Explicit endpoints are primary; local Ollama stays available as fallback chain.
+    _local_url = (os.environ.get("OLLAMA_BASE_URL", "") or "").strip()
+    _local_model = (os.environ.get("OLLAMA_MODEL", "") or "").strip() or None
+    if _local_url and _local_model:
+        CLIENTS[LOCAL_PREFERRED] = {
+            "base_url": _local_url,
+            "api_key": "ollama",
+            "model": _local_model,
+        }
+    _local_fallback_url = (os.environ.get("OLLAMA_BASE_URL_FALLBACK", "") or "").strip()
+    _local_fallback_model = (
+        (os.environ.get("OLLAMA_MODEL_FALLBACK", "") or "").strip() or _local_model
+    )
+    if _local_fallback_url and _local_fallback_model:
+        CLIENTS[LOCAL_FALLBACK] = {
+            "base_url": _local_fallback_url,
+            "api_key": "ollama",
+            "model": _local_fallback_model,
+        }
+    del (
+        _index, _key, _endpoint, _local_url, _local_model,
+        _local_fallback_url, _local_fallback_model,
+    )
 del _configured_endpoints
+
+
+def _candidate_client_keys() -> tuple[str, ...]:
+    """Configured endpoint keys in preflight order.
+
+    With only legacy Ollama variables this is the historical preferred/fallback
+    pair. Explicit ``LLM_DECISION_*`` endpoints are primary, followed by the
+    local Ollama primary and its fallback, then any explicit decision fallback.
+    """
+    ordered: list[str] = []
+    for key in (PREFERRED, LOCAL_PREFERRED, LOCAL_FALLBACK, FALLBACK):
+        if key in CLIENTS and key not in ordered:
+            ordered.append(key)
+    for key in CLIENTS:
+        if key not in ordered:
+            ordered.append(key)
+    return tuple(ordered)
 
 
 def model_for_client(client_key: str | None, requested_model: str | None = None) -> str | None:
@@ -396,22 +438,87 @@ def is_instance_available(client_key: str, model: str | None, timeout: float = L
     return False
 
 
-def select_client(preferred_key: str = PREFERRED, fallback_key: str = FALLBACK, model: str | None = None, timeout: float = LLM_TIMEOUT):
-    """Return key of first healthy client (preferred then fallback) or None."""
+def _preflight_configured_instance(client_key: str, model: str | None) -> bool:
+    """Actually exercise a configured endpoint before selecting it."""
+    info = CLIENTS.get(client_key) or {}
+    endpoint = info.get("endpoint")
+    if not isinstance(endpoint, ConfiguredEndpoint) or not endpoint.available():
+        return False
+    effective_model = model_for_client(client_key, model) or endpoint.model
     try:
-        if is_instance_available(preferred_key, model, timeout=timeout):
+        if endpoint.api == "decisions":
+            endpoint.decisions("preflight")
+        elif endpoint.api == "ollama" and OLLAMA_NUM_CTX is not None:
+            _native_ollama_chat(
+                endpoint.client, effective_model, None, "ping", 1, False,
+                timeout=endpoint.timeout,
+            )
+        else:
+            result = endpoint.client.chat.completions.create(
+                model=effective_model,
+                temperature=0,
+                max_tokens=1,
+                timeout=endpoint.timeout,
+                messages=[{"role": "user", "content": "ping"}],
+            )
+            if not getattr(result, "choices", None):
+                raise RuntimeError("empty preflight response")
+        return True
+    except Exception as exc:
+        if DEBUG_LLM_SELECTION:
+            logging.debug(
+                f"preflight failed for client={client_key} model={effective_model}: {exc}"
+            )
+        return False
+
+
+def _preflight_instance_available(
+    client_key: str, model: str | None, timeout: float = LLM_TIMEOUT
+) -> bool:
+    info = CLIENTS.get(client_key)
+    if not info or info.get("disabled"):
+        return False
+    if isinstance(info.get("endpoint"), ConfiguredEndpoint):
+        return _preflight_configured_instance(client_key, model)
+    return is_instance_available(client_key, model, timeout=timeout)
+
+
+def select_client(
+    preferred_key: str = PREFERRED,
+    fallback_key: str = FALLBACK,
+    model: str | None = None,
+    timeout: float = LLM_TIMEOUT,
+    *,
+    keys: tuple[str, ...] | list[str] | None = None,
+    preflight: bool = False,
+):
+    """Return key of first healthy client in preflight order or None."""
+    candidates = list(keys) if keys is not None else [preferred_key, fallback_key]
+    for client_key in candidates:
+        info = CLIENTS.get(client_key) or {}
+        if info.get("disabled"):
+            continue
+        if preflight:
+            try:
+                _prompt_for_client(client_key, model)
+            except PromptConfigurationError:
+                if DEBUG_LLM_SELECTION:
+                    logging.debug(
+                        f"select_client: prompt validation failed for {client_key} model={model}"
+                    )
+                continue
+        try:
+            available = (
+                _preflight_instance_available(client_key, model, timeout=timeout)
+                if preflight
+                else is_instance_available(client_key, model, timeout=timeout)
+            )
+        except Exception:
+            available = False
+        if available:
             if DEBUG_LLM_SELECTION:
-                logging.debug(f"select_client: choosing preferred {preferred_key} for model={model}")
-            return preferred_key
-    except Exception:
-        pass
-    try:
-        if is_instance_available(fallback_key, model, timeout=timeout):
-            if DEBUG_LLM_SELECTION:
-                logging.debug(f"select_client: preferred not available, choosing fallback {fallback_key} for model={model}")
-            return fallback_key
-    except Exception:
-        pass
+                logging.debug(f"select_client: choosing {client_key} for model={model}")
+            return client_key
     if DEBUG_LLM_SELECTION:
         logging.debug(f"select_client: no client available for model={model}")
     return None
@@ -435,17 +542,36 @@ def get_client_for_call(model: str | None = None, timeout: float = LLM_TIMEOUT):
 
 
 def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str:
-    """Select an available run instance and validate prompts for both instances."""
+    """Preflight the configured chain and pin the first functional instance.
+
+    With explicit ``LLM_DECISION_*`` endpoints the decision model is primary;
+    on a negative preflight the local Ollama instances are tried in order,
+    including ``OLLAMA_MODEL_FALLBACK`` on the fallback instance. Without any
+    functional endpoint/model the run aborts with ``RuntimeError``.
+    """
     global active_client_key, _active_client_model
     with _active_client_lock:
-        for client_key in (PREFERRED, FALLBACK):
-            if not CLIENTS[client_key].get("disabled"):
-                _prompt_for_client(client_key, model)
+        keys = _candidate_client_keys()
         if active_client_key is not None and _active_client_model == model:
             return active_client_key
-        selected = select_client(PREFERRED, FALLBACK, model=model, timeout=timeout)
+        has_explicit_chain = any(
+            isinstance((CLIENTS.get(key) or {}).get("endpoint"), ConfiguredEndpoint)
+            for key in keys
+        ) or any(key in CLIENTS for key in (LOCAL_PREFERRED, LOCAL_FALLBACK))
+        if not has_explicit_chain:
+            # Legacy Ollama keeps validating both prompt mappings up front.
+            for client_key in keys:
+                if not (CLIENTS.get(client_key) or {}).get("disabled"):
+                    _prompt_for_client(client_key, model)
+        selected = select_client(
+            PREFERRED, FALLBACK, model=model, timeout=timeout,
+            keys=keys, preflight=True,
+        )
         if selected is None:
             raise RuntimeError(f"No available LLM instance found for model {model!r}")
+        # Custom/mocked selectors must still fail on an unprompted selected model.
+        if has_explicit_chain:
+            _prompt_for_client(selected, model)
         active_client_key = selected
         _active_client_model = model
         if DEBUG_LLM_SELECTION:
@@ -454,11 +580,29 @@ def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str
 
 
 
+def _fallback_candidates(client_key: str | None) -> list[str]:
+    """Remaining preflight candidates after ``client_key``, skipping disabled."""
+    order = list(_candidate_client_keys())
+    if client_key in order:
+        index = order.index(client_key)
+        candidates = [
+            key for key in order[index + 1:]
+            if not (CLIENTS.get(key) or {}).get("disabled")
+        ]
+        if candidates:
+            return candidates
+        if order == [PREFERRED, FALLBACK] and client_key == FALLBACK:
+            return [PREFERRED]
+        return []
+    other = FALLBACK if client_key == PREFERRED else PREFERRED
+    return [other] if other in CLIENTS else []
+
+
 def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | None, call_fn, caller_name: str = ""):
-    """Execute one LLM call and retry once on the alternate client when needed.
+    """Execute one LLM call and retry along the remaining preflight chain.
 
     `call_fn(client_obj, model)` erhält das **instanz-eigene** Modell; beim
-    Wechsel auf die Alternativ-Instanz wird es erneut aufgelöst, damit dort das
+    Wechsel auf eine Alternativ-Instanz wird es erneut aufgelöst, damit dort das
     passende Modell verwendet wird.
     """
     global active_client_key
@@ -470,25 +614,32 @@ def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | Non
         print(f"LLM call failed on {client_key} (url={_client_url_for_log(client_key)}){label}: {e}. Trying fallback...")
         if _is_model_not_found_error(e):
             _mark_model_unavailable(client_key, model)
-        alt_key = FALLBACK if client_key == PREFERRED else PREFERRED
-        if not is_instance_available(alt_key, model, timeout=LLM_TIMEOUT):
-            raise
-
-        alt_client = (CLIENTS.get(alt_key) or {}).get("client")
-        if alt_client is None:
-            raise RuntimeError(f"No client object available for fallback key {alt_key}")
-
-        alt_model = model_for_client(alt_key, model) or model
-        try:
-            response = call_fn(alt_client, alt_model)
-            with _active_client_lock:
-                active_client_key = alt_key
-            return response
-        except Exception as e2:
-            if _is_model_not_found_error(e2):
-                _mark_model_unavailable(alt_key, alt_model)
-            print(f"Fallback failed{label} on {alt_key} (url={_client_url_for_log(alt_key)}): {e2}")
-            raise
+        last_exc = e
+        for alt_key in _fallback_candidates(client_key):
+            alt_info = CLIENTS.get(alt_key) or {}
+            if alt_info.get("disabled"):
+                continue
+            try:
+                if not is_instance_available(alt_key, model, timeout=LLM_TIMEOUT):
+                    continue
+            except Exception:
+                continue
+            alt_client = alt_info.get("client")
+            if alt_client is None:
+                last_exc = RuntimeError(f"No client object available for fallback key {alt_key}")
+                continue
+            alt_model = model_for_client(alt_key, model) or model
+            try:
+                response = call_fn(alt_client, alt_model)
+                with _active_client_lock:
+                    active_client_key = alt_key
+                return response
+            except Exception as e2:
+                if _is_model_not_found_error(e2):
+                    _mark_model_unavailable(alt_key, alt_model)
+                print(f"Fallback failed{label} on {alt_key} (url={_client_url_for_log(alt_key)}): {e2}")
+                last_exc = e2
+        raise last_exc
 
 
 # Do not probe Ollama during module import. The CLI preflight selects the run client;
@@ -1065,12 +1216,18 @@ def _smart_compare_cache_key(nfo: str | None, txt: str | None, cfg: RunConfig | 
     txt_text = txt or ""
     nfo_hash = hashlib.sha256(nfo_text.encode("utf-8", errors="surrogatepass")).hexdigest()
     txt_hash = hashlib.sha256(txt_text.encode("utf-8", errors="surrogatepass")).hexdigest()
+    client_keys = tuple(
+        key for key in _candidate_client_keys()
+        if not (CLIENTS.get(key) or {}).get("disabled")
+    )
+    prompt_parts: list[str] = []
+    for key in client_keys:
+        try:
+            prompt_parts.append(_prompt_for_client(key, DEEPMODEL))
+        except PromptConfigurationError:
+            prompt_parts.append(f"<missing-prompt:{key}>")
     prompt_hash = hashlib.sha256(
-        "\0".join(
-            _prompt_for_client(key, DEEPMODEL)
-            for key in (PREFERRED, FALLBACK)
-            if not CLIENTS[key].get("disabled")
-        ).encode("utf-8")
+        "\0".join(prompt_parts).encode("utf-8")
     ).hexdigest()
     endpoint_identity = tuple(
         (
@@ -1078,13 +1235,15 @@ def _smart_compare_cache_key(nfo: str | None, txt: str | None, cfg: RunConfig | 
             info["endpoint"].base_url,
             hashlib.sha256(info["endpoint"].api_key.encode("utf-8")).hexdigest(),
         )
-        for info in (CLIENTS[PREFERRED], CLIENTS[FALLBACK])
+        for info in (CLIENTS.get(key) or {} for key in client_keys)
         if isinstance(info.get("endpoint"), ConfiguredEndpoint)
+    )
+    model_identity = tuple(
+        (key, model_for_client(key, DEEPMODEL)) for key in client_keys
     )
     return (
         DEEPMODEL,
-        model_for_client(PREFERRED, DEEPMODEL),
-        model_for_client(FALLBACK, DEEPMODEL),
+        model_identity,
         prompt_hash,
         endpoint_identity,
         int(getattr(cfg, "max_tokens_deep", max_tokens_deep_expl) or max_tokens_deep_expl),
