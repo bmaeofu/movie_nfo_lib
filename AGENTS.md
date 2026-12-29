@@ -92,6 +92,10 @@ generell und gehört ausschließlich hierher.
   question does not use a model-specific text prompt. Endpoint rate counters
   are process-local and protected by a lock; provider-side quotas remain
   authoritative.
+- Decisions endpoints accept an optional `API_KEY_1` under either prefix for a
+  second independent project. Apply the same limits separately per key, rotate
+  ties, and try available capacity on the same model before model fallback.
+  Never include credential values in logs or endpoint representations.
 - `ConfiguredEndpoint.decisions_batch(..., log=callback)` optionally reports
   token usage, remaining local RPM/TPM/RPD, wait reasons and durations, HTTP 429
   retries and daily exhaustion. Never log credentials or payloads. `wait=True`

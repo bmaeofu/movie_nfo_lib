@@ -22,6 +22,7 @@ LLM_DECISION_API=decisions
 LLM_DECISION_BASE_URL=https://generativelanguage.googleapis.com/v1beta
 LLM_DECISION_MODEL=gemini-decision-2
 LLM_DECISION_API_KEY=<secret>
+LLM_DECISION_API_KEY_1=<optional-secret-from-independent-project>
 LLM_DECISION_RPM=200
 LLM_DECISION_TPM=50000
 LLM_DECISION_RPD=10000
@@ -29,8 +30,9 @@ LLM_DECISION_TIMEOUT_SECONDS=30
 
 LLM_DECISION_FALLBACK_API=decisions
 LLM_DECISION_FALLBACK_BASE_URL=https://generativelanguage.googleapis.com/v1beta
-LLM_DECISION_FALLBACK_MODEL=gemini-decision-2
-LLM_DECISION_FALLBACK_API_KEY=<another-secret>
+LLM_DECISION_FALLBACK_MODEL=gemini-decision-1
+LLM_DECISION_FALLBACK_API_KEY=<secret>
+LLM_DECISION_FALLBACK_API_KEY_1=<optional-secret-from-independent-project>
 LLM_DECISION_FALLBACK_RPM=200
 LLM_DECISION_FALLBACK_TPM=50000
 LLM_DECISION_FALLBACK_RPD=10000
@@ -70,11 +72,20 @@ expected delay once per change of reason, not at every quota check. It also
 reports HTTP 429 retries, cooldowns and daily exhaustion. Messages omit API
 keys, prompts, questions and answers. Without a callback the batch stays silent.
 
-When an endpoint fails or reaches a local limit, the remaining fallback chain
-is tried. A 429 temporarily cools down that endpoint, using `Retry-After`
+Each Decisions model can use a second key from a project with an independent
+quota. Set `API_KEY_1` under the corresponding prefix. A missing, empty or
+identical second key keeps single-key behavior. Both keys use the same configured
+limits **per key**, including preflight requests. Selection favors the least
+loaded eligible key and rotates ties. A 429 tries the other available key
+immediately; waiting batches resume at the earliest available budget. Daily
+exhaustion of both keys does not cause a 24-hour wait. Diagnostics identify
+credentials by number only. Other API types do not use the second key.
+
+When neither key can serve a non-waiting request, the remaining fallback chain
+is tried. A 429 temporarily cools down only that key, using `Retry-After`
 seconds when supplied, otherwise 60 seconds. Selection stays on the successful
 fallback as in the existing run-level selection. The local RPM/TPM/RPD
-accounting is per endpoint and process, uses a rolling 24-hour day and
+accounting is per endpoint, key and process, uses a rolling 24-hour day and
 estimated input tokens, and is lost on restart. It cannot coordinate other
 consumers or enforce provider-wide or project-wide limits. Provider responses
 remain authoritative; separate keys can share a quota. Free-tier availability,

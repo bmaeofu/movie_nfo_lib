@@ -127,6 +127,34 @@ def test_decisions_preflight_and_request_without_fallback_or_model_prompt(monkey
     assert timeout == 30
 
 
+def test_preflight_switches_project_before_plot_call_or_model_fallback(monkeypatch, capsys):
+    endpoints = load_configured_endpoints(_env(
+        LLM_DECISION_API_KEY_1="other-project-secret",
+        LLM_DECISION_FALLBACK_API="decisions",
+        LLM_DECISION_FALLBACK_BASE_URL="https://example.test/v1beta",
+        LLM_DECISION_FALLBACK_MODEL="gemini-decision-1",
+        LLM_DECISION_FALLBACK_API_KEY="fallback-secret",
+    ))
+    _configure(monkeypatch, endpoints)
+    calls = []
+
+    def post(url, json, headers, timeout):
+        calls.append((json["model"], headers["x-goog-api-key"], json["input"]))
+        if len(calls) == 1:
+            return _response(429, headers={"Retry-After": "60"})
+        return _response(200, _answer(0.91))
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    model = endpoints[0].model
+    assert llm.ensure_llm_preflight(model) == llm.PREFERRED
+    assert llm.run_llm(model, llm._deep_prompt_for_model, "plots")[4] == model
+    assert calls == [(model, "primary-secret", "preflight"),
+                     (model, "other-project-secret", "preflight"),
+                     (model, "other-project-secret", "plots")]
+    output = capsys.readouterr().out
+    assert "secret" not in output
+    assert "Key 0" in output and "Key 1" in output
+
 def test_429_uses_separately_configured_fallback_without_logging_keys(monkeypatch, capsys):
     endpoints = load_configured_endpoints(_env(
         LLM_DECISION_FALLBACK_API="decisions",
@@ -325,6 +353,147 @@ def decision_clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
         lambda seconds: clock.__setitem__("now", clock["now"] + seconds),
     )
     return clock
+
+
+@pytest.fixture
+def project_calls(monkeypatch, decision_clock):
+    calls = []
+    responses = []
+
+    def post(url, json, headers, timeout):
+        calls.append((json["model"], headers["x-goog-api-key"], decision_clock["now"]))
+        return responses.pop(0) if responses else _response(200, _answer(0.7))
+
+    monkeypatch.setattr(llm_provider.requests, "post", post)
+    return calls, responses
+
+
+def test_two_projects_rotate_independently_for_primary_and_fallback(project_calls):
+    calls, _ = project_calls
+    endpoints = load_configured_endpoints(_env(
+        LLM_DECISION_API_KEY_1="second-secret",
+        LLM_DECISION_FALLBACK_API="decisions",
+        LLM_DECISION_FALLBACK_BASE_URL="https://example.test/v1beta",
+        LLM_DECISION_FALLBACK_MODEL="gemini-decision-1",
+        LLM_DECISION_FALLBACK_API_KEY="fallback-secret",
+        LLM_DECISION_FALLBACK_API_KEY_1="fallback-second-secret",
+    ))
+    lines = []
+    for _ in range(2):
+        for endpoint in endpoints:
+            assert endpoint.decisions("plots").usage.total_tokens == 110
+            answers = endpoint.decisions_batch("plots", {"same_movie": {}}, log=lines.append)
+            assert answers["same_movie"]["noul"] == 0.7
+    assert calls == [
+        ("gemini-decision-2", "primary-secret", 0),
+        ("gemini-decision-2", "second-secret", 0),
+        ("gemini-decision-1", "fallback-secret", 0),
+        ("gemini-decision-1", "fallback-second-secret", 0),
+    ] * 2
+    assert "secret" not in repr(endpoints) + repr(lines)
+
+
+@pytest.mark.parametrize("limit", ["RPM", "TPM"])
+def test_two_projects_wait_only_until_first_minute_budget_returns(
+    project_calls, decision_clock, limit,
+):
+    calls, _ = project_calls
+    endpoint = load_configured_endpoints(_env(
+        LLM_DECISION_API_KEY_1="second-secret",
+        **{f"LLM_DECISION_{limit}": "1" if limit == "RPM" else "1100"},
+    ))[0]
+    for now in (0, 17):
+        decision_clock["now"] = now
+        endpoint.decisions_batch("input", {}, wait=True)
+    with pytest.raises(RuntimeError, match="per-minute"):
+        endpoint.decisions_batch("input", {})
+    endpoint.decisions_batch("input", {}, wait=True)
+    assert [(key, now) for _, key, now in calls] == [
+        ("primary-secret", 0), ("second-secret", 17), ("primary-secret", 60),
+    ]
+
+
+def test_two_projects_prefer_more_remaining_tokens_over_rotation(project_calls):
+    calls, responses = project_calls
+    endpoint = load_configured_endpoints(_env(
+        LLM_DECISION_API_KEY_1="second-secret", LLM_DECISION_TPM="3000",
+    ))[0]
+    costly = _answer(0.7)
+    costly["usage"]["total_tokens"] = 1500
+    responses.append(_response(200, costly))
+    for _ in range(3):
+        endpoint.decisions("plots")
+    # Both projects can fit the third request, but Key 1 has more TPM left.
+    assert [key for _, key, _ in calls] == ["primary-secret", "second-secret", "second-secret"]
+
+
+def test_two_projects_stop_without_waiting_when_both_daily_limits_reached(
+    project_calls, decision_clock,
+):
+    calls, _ = project_calls
+    endpoint = load_configured_endpoints(_env(
+        LLM_DECISION_API_KEY_1="second-secret", LLM_DECISION_RPD="1",
+    ))[0]
+    lines = []
+    for index in (0, 1):
+        endpoint.decisions_batch("private-input", {"private-question": {}}, wait=True, log=lines.append)
+        assert f"Key {index}" in lines[-1] and "RPD=0" in lines[-1]
+    with pytest.raises(RuntimeError, match="daily request limit") as exc:
+        endpoint.decisions_batch("private-input", {}, wait=True, log=lines.append)
+    assert decision_clock["now"] == 0
+    assert [key for _, key, _ in calls] == ["primary-secret", "second-secret"]
+    diagnostics = repr(lines) + str(exc.value)
+    assert "secret" not in diagnostics and "private-" not in diagnostics
+
+
+@pytest.mark.parametrize("mode", ["direct", "batch", "waiting"])
+def test_two_projects_retry_429_immediately_with_one_attempt(project_calls, mode):
+    calls, responses = project_calls
+    responses.append(_response(429, headers={"Retry-After": "30"}))
+    endpoint = load_configured_endpoints(_env(LLM_DECISION_API_KEY_1="second-secret"))[0]
+    if mode == "direct":
+        assert endpoint.decisions("plots").usage.total_tokens == 110
+    else:
+        lines = []
+        answers = endpoint.decisions_batch(
+            "private-input", {"same_movie": {}}, wait=mode == "waiting", attempts=1, log=lines.append,
+        )
+        assert answers["same_movie"]["noul"] == 0.7
+        assert any("Key 0" in line and "429" in line for line in lines)
+        assert "Key 1" in lines[-1]
+        assert "secret" not in repr(lines) and "private-input" not in repr(lines)
+    endpoint.decisions("plots")
+    assert [(key, now) for _, key, now in calls] == [
+        ("primary-secret", 0), ("second-secret", 0), ("second-secret", 0),
+    ]
+
+
+def test_two_projects_wait_for_shorter_429_cooldown_without_charging_daily_quota(project_calls):
+    calls, responses = project_calls
+    responses.extend(_response(429, headers={"Retry-After": delay}) for delay in ("30", "7"))
+    endpoint = load_configured_endpoints(_env(
+        LLM_DECISION_API_KEY_1="second-secret", LLM_DECISION_RPD="1",
+    ))[0]
+    with pytest.raises(RuntimeError, match="429"):
+        endpoint.decisions("plots")
+    endpoint.decisions_batch("input", {}, wait=True)
+    endpoint.decisions_batch("input", {}, wait=True)
+    assert [(key, now) for _, key, now in calls] == [
+        ("primary-secret", 0), ("second-secret", 0),
+        ("second-secret", 7), ("primary-secret", 30),
+    ]
+
+
+@pytest.mark.parametrize("extra_key", ["", "  ", "primary-secret", " primary-secret "])
+def test_two_projects_empty_or_duplicate_key_cannot_expand_quota(project_calls, extra_key):
+    calls, _ = project_calls
+    endpoint = load_configured_endpoints(_env(
+        LLM_DECISION_API_KEY_1=extra_key, LLM_DECISION_RPD="1",
+    ))[0]
+    endpoint.decisions("plots")
+    with pytest.raises(RuntimeError, match="daily request limit"):
+        endpoint.decisions_batch("input", {}, wait=True)
+    assert calls == [("gemini-decision-2", "primary-secret", 0)]
 
 
 @pytest.mark.parametrize("wait", [True, False])
