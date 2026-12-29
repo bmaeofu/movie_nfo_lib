@@ -233,9 +233,16 @@ def test_protocol_rejects_unsafe_configuration(prefix, invalid, message):
     settings = {"BASE_URL": "https://example.test/v1", "MODEL": "custom", "API_KEY": "key-secret",
                 **invalid}
     env = _env(**{f"LLM_DECISION_{prefix}{key}": value for key, value in settings.items()})
-    with pytest.raises(ValueError, match=message) as exc:
-        load_configured_endpoints(env)
-    assert "secret" not in str(exc.value)
+    if prefix:
+        errors = []
+        endpoints = load_configured_endpoints(env, on_error=lambda role, reason: errors.append((role, reason)))
+        assert [endpoint.model for endpoint in endpoints] == ["gemini-decision-2"]
+        assert errors[0][0] == "fallback" and message in errors[0][1]
+        assert "secret" not in repr(errors)
+    else:
+        with pytest.raises(ValueError, match=message) as exc:
+            load_configured_endpoints(env)
+        assert "secret" not in str(exc.value)
 
 
 @pytest.mark.parametrize("flag", ["1", " true ", "YES", "On"])

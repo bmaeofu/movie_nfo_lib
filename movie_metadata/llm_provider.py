@@ -10,6 +10,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 import requests
+from httpx import InvalidURL
 from openai import OpenAI
 
 
@@ -86,6 +87,7 @@ class ConfiguredEndpoint:
     client: Any = field(default=None, repr=False)
     api_key_1: str = field(default="", repr=False, kw_only=True)
     auth: str = field(default="", kw_only=True)
+    role: str = field(default="primary", kw_only=True)
     _budgets: tuple[_KeyBudget, ...] = field(init=False, repr=False)
     _next_key: int = field(default=0, init=False, repr=False)
     _lock: Any = field(default_factory=threading.RLock, repr=False)
@@ -151,7 +153,8 @@ class ConfiguredEndpoint:
         return f"Decisions Key {index}" if len(self._budgets) > 1 else "Decisions"
 
     def _acquire(self, estimated_tokens: int, *, wait: bool,
-                 log: Callable[[str], None] | None = None) -> tuple[int, list[float]]:
+                 log: Callable[[str], None] | None = None,
+                 only_index: int | None = None) -> tuple[int, list[float]]:
         """Reserve atomically on the least loaded eligible key, rotating ties."""
         tokens = max(1, int(estimated_tokens))
         if self.tpm and tokens > self.tpm:
@@ -162,9 +165,9 @@ class ConfiguredEndpoint:
         while True:
             with self._lock:
                 now = time.monotonic()
-                index = self._next_key
+                index = self._next_key if only_index is None else only_index
                 delay, pressure, reason = self._capacity(self._budgets[index], now, tokens)
-                if len(self._budgets) == 2:
+                if only_index is None and len(self._budgets) == 2:
                     other = self._capacity(self._budgets[1 - index], now, tokens)
                     if other[:2] < (delay, pressure):
                         index = 1 - index
@@ -270,19 +273,32 @@ class ConfiguredEndpoint:
         )
         # A non-waiting preflight or plot call can still use the other project.
         tries = max(len(self._budgets), int(attempts))
+        only_index = None
+        retry_error = None
+        reservation = min(estimated, self.tpm) if wait and self.tpm else estimated
         for attempt in range(tries):
             try:
-                index, event = self._acquire(estimated, wait=wait, log=log)
-            except _DailyLimitReached:
-                if log is not None:
+                index, event = self._acquire(
+                    reservation, wait=wait and retry_error is None and attempt < attempts,
+                    log=log, only_index=only_index,
+                )
+            except RuntimeError as exc:
+                if retry_error is not None:
+                    # An inaccessible alternate project must not delay model fallback.
+                    raise RuntimeError(retry_error) from None
+                if isinstance(exc, _DailyLimitReached) and log is not None:
                     log("Decisions RPD erschöpft: Tageslimit erreicht, keine Wartezeit")
                 raise
-            if on_request is not None and attempt == 0:
-                try:
+            try:
+                if attempt and log is not None and len(self._budgets) == 2:
+                    reason = f"{self._label(1 - index)}: {retry_error}; " if retry_error else ""
+                    log(f"{reason}{self._label(index)}: neuer Versuch {attempt + 1}/{tries}")
+                if on_request is not None and attempt == 0:
                     on_request()
-                except BaseException:
-                    self.release(event)
-                    raise
+            except BaseException:
+                self.release(event)
+                raise
+            retry_error = None
             try:
                 key = self.api_key if index == 0 else self.api_key_1
                 headers = {"Authorization": f"Bearer {key}"} if self.auth == "bearer" else {self.auth: key}
@@ -293,16 +309,21 @@ class ConfiguredEndpoint:
                     timeout=self.timeout,
                 )
             except requests.RequestException as exc:
-                self.release(event)
-                raise RuntimeError(
-                    f"Decisions request failed ({type(exc).__name__})"
-                ) from None
-            response_headers = getattr(response, "headers", None) or {}
-            try:
-                retry_after = response_headers.get("Retry-After")
-            except AttributeError:
-                retry_after = None
-            if response.status_code == 429:
+                status = None
+                error = f"Decisions request failed ({type(exc).__name__})"
+                retryable = isinstance(exc, (requests.Timeout, requests.ConnectionError))
+            else:
+                status = response.status_code
+                if status < 400:
+                    break
+                error = f"Decisions API returned HTTP {status}"
+                retryable = status in (401, 403, 408) or 500 <= status < 600
+            if status == 429:
+                response_headers = getattr(response, "headers", None) or {}
+                try:
+                    retry_after = response_headers.get("Retry-After")
+                except AttributeError:
+                    retry_after = None
                 with self._lock:
                     self.release(event)
                     self.rate_limited(retry_after, index=index)
@@ -313,33 +334,38 @@ class ConfiguredEndpoint:
                     raise RuntimeError("Decisions API rate limited (429)")
                 single_retry = not wait and len(self._budgets) == 1
                 if log is not None:
-                    retry = f"{self._label(index)} HTTP 429: neuer Versuch {attempt + 2}/{tries}"
-                    log(f"{retry}, Wartezeit {delay + 0.05:.2f} s" if single_retry else retry)
+                    if len(self._budgets) == 2:
+                        log(f"{self._label(index)} HTTP 429: Cooldown {delay:.2f} s")
+                    else:
+                        retry = f"{self._label(index)} HTTP 429: neuer Versuch {attempt + 2}/{tries}"
+                        log(f"{retry}, Wartezeit {delay + 0.05:.2f} s" if single_retry else retry)
                 if single_retry:
                     time.sleep(delay + 0.05)
                 continue
-            if response.status_code >= 400:
-                self.release(event)
-                raise RuntimeError(
-                    f"Decisions API returned HTTP {response.status_code}"
-                )
-            try:
-                payload = response.json()
-                if not isinstance(payload, dict):
-                    raise ValueError("payload is not an object")
-                answers = payload.get("answers")
-                if not isinstance(answers, dict) or not answers:
-                    raise ValueError("answers missing")
-                tokens = _usage_tokens(payload.get("usage"))
-            except (ValueError, TypeError, AttributeError) as exc:
-                raise RuntimeError("Invalid Decisions API response") from exc
-            self.record_tokens(event, tokens)
-            if log is not None:
-                source = "gemeldet" if tokens else "geschätzt"
-                log(f"{self._label(index)} Token={tokens or estimated} ({source}), "
-                    f"lokal übrig: {self._remaining_budget(index)}")
-            return answers, tokens
-        raise RuntimeError("Decisions request failed")
+            self.release(event)
+            if not retryable or attempt or len(self._budgets) == 1:
+                raise RuntimeError(error)
+            # Releasing the reservation can make the failed project look least
+            # loaded again. Restrict only this request, not subsequent batches.
+            only_index = 1 - index
+            retry_error = error
+
+        try:
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("payload is not an object")
+            answers = payload.get("answers")
+            if not isinstance(answers, dict) or not answers:
+                raise ValueError("answers missing")
+            tokens = _usage_tokens(payload.get("usage"))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise RuntimeError("Invalid Decisions API response") from exc
+        self.record_tokens(event, tokens)
+        if log is not None:
+            source = "gemeldet" if tokens else "geschätzt"
+            log(f"{self._label(index)} Token={tokens or estimated} ({source}), "
+                f"lokal übrig: {self._remaining_budget(index)}")
+        return answers, tokens
 
     def decisions_batch(
         self,
@@ -405,16 +431,17 @@ class ConfiguredEndpoint:
         )
 
 
-def load_configured_endpoints(env: Mapping[str, str]) -> list[ConfiguredEndpoint] | None:
-    """Load explicit endpoints, or return None for the legacy Ollama configuration."""
-    names = ("BASE_URL", "MODEL", "API", "API_KEY", "API_KEY_1", "AUTH", "RPM", "TPM", "RPD", "TIMEOUT_SECONDS")
-    if not any(env.get(f"LLM_DECISION_{prefix}{name}") for prefix in ("", "FALLBACK_") for name in names):
-        return None
+def load_configured_endpoints(
+    env: Mapping[str, str], *, on_error: Callable[[str, str], None] | None = None,
+) -> list[ConfiguredEndpoint] | None:
+    """Return usable roles in order, or None when no explicit role is configured.
 
-    def load(prefix: str, required: bool) -> ConfiguredEndpoint | None:
-        values = {name: (env.get(f"LLM_DECISION_{prefix}{name}") or "").strip() for name in names}
-        if not any(values.values()) and not required:
-            return None
+    Report invalid roles independently. Without a reporter, raise only if every
+    configured role failed validation.
+    """
+    names = ("BASE_URL", "MODEL", "API", "API_KEY", "API_KEY_1", "AUTH", "RPM", "TPM", "RPD", "TIMEOUT_SECONDS")
+
+    def load(role: str, prefix: str, values: dict[str, str]) -> ConfiguredEndpoint:
         api = values["API"].lower()
         if api not in DECISION_PROTOCOLS and api not in ("openai", "ollama"):
             protocols = ", ".join(DECISION_PROTOCOLS)
@@ -424,8 +451,14 @@ def load_configured_endpoints(env: Mapping[str, str]) -> list[ConfiguredEndpoint
                 raise ValueError(f"LLM_DECISION_{prefix}{name} is required")
         if api != "ollama" and not values["API_KEY"]:
             raise ValueError(f"LLM_DECISION_{prefix}API_KEY is required")
-        parsed = urlsplit(values["BASE_URL"])
-        if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        try:
+            parsed = urlsplit(values["BASE_URL"])
+            port = parsed.port
+        except ValueError:
+            raise ValueError(f"LLM_DECISION_{prefix}BASE_URL is invalid") from None
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or port == 0
+                or parsed.username is not None or parsed.query or parsed.fragment
+                or any(c.isspace() for c in values["BASE_URL"])):
             raise ValueError(f"LLM_DECISION_{prefix}BASE_URL must be an HTTP(S) URL without credentials or query")
         if api in DECISION_PROTOCOLS and parsed.scheme != "https":
             raise ValueError(f"LLM_DECISION_{prefix}BASE_URL must use HTTPS for Decisions")
@@ -447,15 +480,30 @@ def load_configured_endpoints(env: Mapping[str, str]) -> list[ConfiguredEndpoint
             raise ValueError(f"LLM_DECISION_{prefix}TIMEOUT_SECONDS must be positive") from exc
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError(f"LLM_DECISION_{prefix}TIMEOUT_SECONDS must be positive")
-        return ConfiguredEndpoint(
-            api=api, base_url=values["BASE_URL"], model=values["MODEL"],
-            api_key=values["API_KEY"] or "ollama", timeout=timeout,
-            api_key_1=values["API_KEY_1"] if api in DECISION_PROTOCOLS else "",
-            auth=values["AUTH"].lower(),
-            rpm=positive_int("RPM"), tpm=positive_int("TPM"), rpd=positive_int("RPD"),
-        )
+        rpm, tpm, rpd = positive_int("RPM"), positive_int("TPM"), positive_int("RPD")
+        try:
+            return ConfiguredEndpoint(
+                role=role, api=api, base_url=values["BASE_URL"], model=values["MODEL"],
+                api_key=values["API_KEY"] or "ollama", timeout=timeout,
+                api_key_1=values["API_KEY_1"] if api in DECISION_PROTOCOLS else "",
+                auth=values["AUTH"].lower(), rpm=rpm, tpm=tpm, rpd=rpd,
+            )
+        except (InvalidURL, ValueError):
+            field_name = "AUTH" if values["AUTH"] else "BASE_URL"
+            raise ValueError(f"LLM_DECISION_{prefix}{field_name} is invalid") from None
 
-    primary = load("", True)
-    fallback = load("FALLBACK_", False)
-    assert primary is not None
-    return [primary] + ([fallback] if fallback is not None else [])
+    endpoints = []
+    errors = []
+    for role, prefix in (("primary", ""), ("fallback", "FALLBACK_")):
+        values = {name: (env.get(f"LLM_DECISION_{prefix}{name}") or "").strip() for name in names}
+        if not any(values.values()):
+            continue
+        try:
+            endpoints.append(load(role, prefix, values))
+        except ValueError as exc:
+            errors.append(str(exc))
+            if on_error is not None:
+                on_error(role, errors[-1])
+    if not endpoints and errors and on_error is None:
+        raise ValueError("; ".join(errors))
+    return endpoints if endpoints or errors else None

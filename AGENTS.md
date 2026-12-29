@@ -87,6 +87,9 @@ generell und gehört ausschließlich hierher.
   (`PREFERRED -> FALLBACK -> LOCAL_PREFERRED -> LOCAL_FALLBACK`). Existing
   `OLLAMA_*`-only setups remain unchanged (`PREFERRED -> FALLBACK`). See
   `docs/llm-decision.md` for quota, cloud privacy and preflight semantics.
+- Validate each explicit endpoint independently. Preserve the surviving role
+  and report only sanitized configuration errors. On auth or transient request
+  failure, try the other eligible project key before switching models.
 - `LLM_DECISION_INDEPENDENT_QUOTAS=1|true|yes|on` requires two explicit
   Decisions endpoints. Keep the preflight selection across runtime failures,
   never load-balance or fall back on a valid low score. Default mode still

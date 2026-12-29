@@ -82,11 +82,13 @@ CLIENTS: dict[str, dict[str, Any]] = {
     },
 }
 
-_configured_endpoints = load_configured_endpoints(os.environ)
+_endpoint_errors: dict[str, str] = {}
+_configured_endpoints = load_configured_endpoints(os.environ, on_error=_endpoint_errors.__setitem__)
 if _configured_endpoints is not None:
-    for _index, _key in enumerate((PREFERRED, FALLBACK)):
-        if _index < len(_configured_endpoints):
-            _endpoint = _configured_endpoints[_index]
+    _by_role = {ep.role: ep for ep in _configured_endpoints}
+    for _role, _key in (("primary", PREFERRED), ("fallback", FALLBACK)):
+        _endpoint = _by_role.get(_role)
+        if _endpoint is not None:
             CLIENTS[_key] = {
                 "base_url": _endpoint.base_url,
                 "model": _endpoint.model,
@@ -95,6 +97,8 @@ if _configured_endpoints is not None:
             }
         else:
             CLIENTS[_key] = {"base_url": "", "model": None, "client": None, "disabled": True}
+            if _role in _endpoint_errors:
+                CLIENTS[_key]["config_error"] = _endpoint_errors[_role]
     # Explicit endpoints are primary; local Ollama stays available as fallback chain.
     _local_url = (os.environ.get("OLLAMA_BASE_URL", "") or "").strip()
     _local_model = (os.environ.get("OLLAMA_MODEL", "") or "").strip() or None
@@ -115,10 +119,10 @@ if _configured_endpoints is not None:
             "model": _local_fallback_model,
         }
     del (
-        _index, _key, _endpoint, _local_url, _local_model,
+        _by_role, _role, _key, _endpoint, _local_url, _local_model,
         _local_fallback_url, _local_fallback_model,
     )
-del _configured_endpoints
+del _configured_endpoints, _endpoint_errors
 
 
 def _candidate_client_keys() -> tuple[str, ...]:
@@ -512,6 +516,8 @@ def _preflight_label(key: str, model: str | None) -> str:
     info = CLIENTS.get(key) or {}
     endpoint = info.get("endpoint")
     role = "Fallback" if key in (FALLBACK, LOCAL_FALLBACK) else "Primary"
+    if info.get("config_error"):
+        return f"{role} (deaktiviert: {info['config_error']})"
     if info.get("disabled"):
         return f"{role} (deaktiviert)" if key in (PREFERRED, FALLBACK) else f"Lokal {role} (deaktiviert)"
     if isinstance(endpoint, ConfiguredEndpoint):
@@ -623,7 +629,7 @@ def get_client_for_call(model: str | None = None, timeout: float = LLM_TIMEOUT):
     global active_client_key, _active_client_model
     with _active_client_lock:
         if active_client_key is None or _active_client_model != model:
-            active_client_key = select_client(PREFERRED, FALLBACK, model=model, timeout=timeout)
+            active_client_key = select_client(model=model, timeout=timeout, keys=_candidate_client_keys())
             _active_client_model = model
             if DEBUG_LLM_SELECTION:
                 logging.debug(f"get_client_for_call: selected {active_client_key} for run model={model}")
@@ -694,7 +700,8 @@ def _fallback_candidates(client_key: str | None) -> list[str]:
         ]
         if candidates:
             return candidates
-        if order == [PREFERRED, FALLBACK] and client_key == FALLBACK and not independent_decisions_enabled():
+        if (order == [PREFERRED, FALLBACK] and client_key == FALLBACK
+                and not CLIENTS[PREFERRED].get("disabled") and not independent_decisions_enabled()):
             return [PREFERRED]
         return []
     other = FALLBACK if client_key == PREFERRED else PREFERRED

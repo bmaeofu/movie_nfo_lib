@@ -15,6 +15,12 @@ optional fallback can each use `decisions`, `systemone`, `openai` (OpenAI-compat
 completions) or `ollama`. No cloud endpoint is added automatically. Both
 explicit models must be configured explicitly.
 
+Primary and fallback are validated separately. A broken or absent endpoint
+does not disable its sibling. Preflight reports the skipped role and reason;
+if only the fallback is usable it keeps its fallback identity. A consumer can
+pass `on_error(role, reason)` to `load_configured_endpoints` to report validation
+errors without raising when all explicit endpoints are invalid.
+
 Choose the protocol independently of the provider, hostname and model ID.
 For typed decisions, configure an HTTPS base URL ending in the API version
 or include the final route. The route is appended only when missing.
@@ -91,7 +97,9 @@ Each Decisions model can use a second key from a project with an independent
 quota. Set `API_KEY_1` under the corresponding prefix. A missing, empty or
 identical second key keeps single-key behavior. Both keys use the same configured
 limits **per key**, including preflight requests. Selection favors the least
-loaded eligible key and rotates ties. A 429 tries the other available key
+loaded eligible key and rotates ties. For 401, 403, 408, 5xx, connection errors
+and timeouts, an available second key gets one attempt before model fallback.
+An invalid request (400) is not repeated with another key. A 429 tries the other available key
 immediately; waiting batches resume at the earliest available budget. Daily
 exhaustion of both keys does not cause a 24-hour wait. Diagnostics identify
 credentials by number only. Other API types do not use the second key.
