@@ -11,9 +11,24 @@ decision configuration, the explicit endpoint is primary; the local `OLLAMA_*`
 instances configured in `OLLAMA_BASE_URL`/`OLLAMA_MODEL` and
 `OLLAMA_BASE_URL_FALLBACK`/`OLLAMA_MODEL_FALLBACK` remain the fallback chain
 (`PREFERRED -> FALLBACK -> LOCAL_PREFERRED -> LOCAL_FALLBACK`). Primary and
-optional fallback can each use `decisions`, `openai` (OpenAI-compatible chat
+optional fallback can each use `decisions`, `systemone`, `openai` (OpenAI-compatible chat
 completions) or `ollama`. No cloud endpoint is added automatically. Both
 explicit models must be configured explicitly.
+
+Choose the protocol independently of the provider, hostname and model ID.
+For typed decisions, configure an HTTPS base URL ending in the API version
+or include the final route. The route is appended only when missing.
+
+| API | Route | Text field | Default authentication |
+| --- | --- | --- | --- |
+| `decisions` | `/decisions` | `input` | `x-goog-api-key` |
+| `systemone` | `/systemone` | `state` | `Authorization: Bearer …` |
+
+For compatible gateways, override the header with `LLM_DECISION_AUTH` or
+`LLM_DECISION_FALLBACK_AUTH` (`bearer`, `x-api-key` or `x-goog-api-key`).
+Both protocols accept named questions and return `answers`. For SystemOne,
+the client translates yes/no criteria to `true` and `false` and accounts for
+`usage.input_tokens + usage.output_tokens` when no total is provided.
 
 Example (values and limits are examples, not provider guarantees):
 
@@ -96,7 +111,7 @@ functional before processing:
 
 - Legacy/local Ollama candidates are checked via their `/models` endpoint
   (and a tiny completion when no model list is returned).
-- A `decisions` endpoint receives one minimal authenticated `POST /decisions`
+- A typed decision endpoint receives one authenticated POST to its protocol route
   with the fixed input `"preflight"` and the typed same-movie question; this
   verifies HTTP access, API key and response shape. It consumes one provider
   request and one local budget event; no plot descriptions are sent.

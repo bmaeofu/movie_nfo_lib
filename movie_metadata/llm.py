@@ -58,7 +58,7 @@ from movie_metadata.metadata import (
     extract_txt_meta_year_and_countries,
     split_country_list,
 )
-from movie_metadata.llm_provider import ConfiguredEndpoint, DECISION_QUESTION, load_configured_endpoints
+from movie_metadata.llm_provider import ConfiguredEndpoint, DECISION_PROTOCOLS, DECISION_QUESTION, load_configured_endpoints
 
 # ---------------------------------------------------------------------------
 # Client meta info for probes and selection
@@ -244,7 +244,7 @@ def independent_decisions_enabled() -> bool:
     for key in (PREFERRED, FALLBACK):
         info = CLIENTS.get(key, {})
         endpoint = info.get("endpoint")
-        if info.get("disabled") or not isinstance(endpoint, ConfiguredEndpoint) or endpoint.api != "decisions":
+        if info.get("disabled") or not isinstance(endpoint, ConfiguredEndpoint) or endpoint.api not in DECISION_PROTOCOLS:
             return False
     return True
 
@@ -497,7 +497,7 @@ def _preflight_configured_instance(client_key: str, model: str | None) -> bool:
         return False
     effective_model = model_for_client(client_key, model) or endpoint.model
     try:
-        if endpoint.api == "decisions":
+        if endpoint.api in DECISION_PROTOCOLS:
             endpoint.decisions("preflight")
         elif endpoint.api == "ollama" and OLLAMA_NUM_CTX is not None:
             _native_ollama_chat(
@@ -886,7 +886,7 @@ def _deep_prompt_for_model(model: str | None) -> str:
 
 def _prompt_for_client(client_key: str, model: str | None) -> str:
     endpoint = CLIENTS[client_key].get("endpoint")
-    if isinstance(endpoint, ConfiguredEndpoint) and endpoint.api == "decisions":
+    if isinstance(endpoint, ConfiguredEndpoint) and endpoint.api in DECISION_PROTOCOLS:
         return DECISION_QUESTION
     return _deep_prompt_for_model(model_for_client(client_key, model))
 
@@ -993,7 +993,7 @@ def run_llm(
     def _call(use_reasoning_effort: bool):
         def call_fn(c, m):
             if isinstance(c, ConfiguredEndpoint):
-                if c.api == "decisions":
+                if c.api in DECISION_PROTOCOLS:
                     if (client_key == PREFERRED and comparison_client_key() == FALLBACK
                             and independent_decisions_enabled()):
                         return c.decisions(prompt, on_request=_on_fallback.get())

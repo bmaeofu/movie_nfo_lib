@@ -82,7 +82,7 @@ generell und gehört ausschließlich hierher.
 ## 3. LLM-Client-Architektur (movie_metadata/llm.py)
 
 - Optional `LLM_DECISION_*` configures explicit primary/fallback endpoints with
-  `API=decisions|openai|ollama`. Explicit endpoints are primary; the local
+  `API=decisions|systemone|openai|ollama`. Explicit endpoints are primary; the local
   `OLLAMA_*` instances remain available as the fallback chain
   (`PREFERRED -> FALLBACK -> LOCAL_PREFERRED -> LOCAL_FALLBACK`). Existing
   `OLLAMA_*`-only setups remain unchanged (`PREFERRED -> FALLBACK`). See
@@ -95,7 +95,10 @@ generell und gehört ausschließlich hierher.
   to secondary fallback, never on a key switch, preflight or cache hit.
   `comparison_client_key()` tracks the actual client per context. Use
   `before_plot_write()` before report or consumer writes, outside request locks.
-- Google Decisions returns a same-film probability, used directly as the plot
+- Select typed decision transports by protocol, not by hostname or model name.
+  `decisions` and `systemone` can be mixed; use the protocol's default auth unless
+  `AUTH` explicitly selects bearer, x-goog-api-key or x-api-key.
+- A typed decision returns a same-film probability, used directly as the plot
   score; existing thresholds are not yet calibrated for that model. Its typed
   question does not use a model-specific text prompt. Endpoint rate counters
   are process-local and protected by a lock; provider-side quotas remain

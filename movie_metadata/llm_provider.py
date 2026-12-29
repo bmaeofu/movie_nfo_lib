@@ -1,11 +1,11 @@
-"""Explicit decision endpoints and the Google Decisions API transport."""
+"""Explicit endpoints for typed decision protocols and chat completions."""
 
 import json
 import math
 import threading
 import time
 from dataclasses import dataclass, field
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
@@ -19,6 +19,46 @@ DECISION_QUESTION = (
     "descriptions differ in language, length, or detail. Shared genre or "
     "setting alone is not sufficient evidence."
 )
+
+
+@dataclass(frozen=True)
+class _DecisionProtocol:
+    path: str
+    input_field: str
+    auth: str
+
+    def payload(self, model: str, text: str, questions: Mapping[str, Any]) -> dict[str, Any]:
+        if self.input_field == "state":
+            questions = {key: _systemone_question(q) for key, q in questions.items()}
+        return {"model": model, self.input_field: text, "questions": questions}
+
+
+def _systemone_question(question: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Translate only typed yes/no criteria, without modifying a shared batch."""
+    criteria = question.get("criteria")
+    if question.get("type") != "noul" or not isinstance(criteria, Mapping):
+        return question
+    names = {"true_description": "true", "false_description": "false"}
+    return {**question, "criteria": {names.get(k, k): v for k, v in criteria.items()}}
+
+
+# Protocols, not provider or model names. Both return typed answers by question ID.
+DECISION_PROTOCOLS = MappingProxyType({
+    "decisions": _DecisionProtocol("/decisions", "input", "x-goog-api-key"),
+    "systemone": _DecisionProtocol("/systemone", "state", "bearer"),
+})
+
+
+def _usage_tokens(usage: Any) -> int:
+    if not isinstance(usage, dict):
+        return 0
+    total = usage.get("total_tokens")
+    if type(total) in (int, float) and math.isfinite(total) and total > 0:
+        return int(total)
+    incoming, outgoing = usage.get("input_tokens"), usage.get("output_tokens")
+    if type(incoming) is int and type(outgoing) is int and min(incoming, outgoing) >= 0:
+        return incoming + outgoing
+    return 0
 
 
 class _DailyLimitReached(RuntimeError):
@@ -45,12 +85,19 @@ class ConfiguredEndpoint:
     rpd: int | None = None
     client: Any = field(default=None, repr=False)
     api_key_1: str = field(default="", repr=False, kw_only=True)
+    auth: str = field(default="", kw_only=True)
     _budgets: tuple[_KeyBudget, ...] = field(init=False, repr=False)
     _next_key: int = field(default=0, init=False, repr=False)
     _lock: Any = field(default_factory=threading.RLock, repr=False)
 
     def __post_init__(self) -> None:
-        dual = self.api == "decisions" and self.api_key_1 and self.api_key_1 != self.api_key
+        if self.api in DECISION_PROTOCOLS:
+            self.auth = self.auth or DECISION_PROTOCOLS[self.api].auth
+            if self.auth not in ("bearer", "x-goog-api-key", "x-api-key"):
+                raise ValueError("AUTH must be bearer, x-goog-api-key or x-api-key")
+        elif self.auth:
+            raise ValueError("AUTH is only supported for typed decision protocols")
+        dual = self.api in DECISION_PROTOCOLS and self.api_key_1 and self.api_key_1 != self.api_key
         self._budgets = (_KeyBudget(), _KeyBudget()) if dual else (_KeyBudget(),)
         if self.api in ("openai", "ollama"):
             self.client = OpenAI(
@@ -213,10 +260,11 @@ class ConfiguredEndpoint:
         log: Callable[[str], None] | None = None,
         on_request: Callable[[], None] | None = None,
     ) -> tuple[dict[str, Any], int]:
-        body = {"model": self.model, "input": input_text, "questions": questions}
+        protocol = DECISION_PROTOCOLS[self.api]
+        body = protocol.payload(self.model, input_text, questions)
         url = self.base_url.rstrip("/")
-        if not url.endswith("/decisions"):
-            url += "/decisions"
+        if not url.endswith(protocol.path):
+            url += protocol.path
         estimated = max(
             1, len(json.dumps(body, ensure_ascii=False)) // 3 + 1000
         )
@@ -236,7 +284,8 @@ class ConfiguredEndpoint:
                     self.release(event)
                     raise
             try:
-                headers = {"x-goog-api-key": self.api_key if index == 0 else self.api_key_1}
+                key = self.api_key if index == 0 else self.api_key_1
+                headers = {"Authorization": f"Bearer {key}"} if self.auth == "bearer" else {self.auth: key}
                 response = requests.post(
                     url,
                     json=body,
@@ -281,17 +330,7 @@ class ConfiguredEndpoint:
                 answers = payload.get("answers")
                 if not isinstance(answers, dict) or not answers:
                     raise ValueError("answers missing")
-                usage = payload.get("usage")
-                tokens = 0
-                if isinstance(usage, dict):
-                    raw_tokens = usage.get("total_tokens", 0)
-                    if (
-                        isinstance(raw_tokens, (int, float))
-                        and not isinstance(raw_tokens, bool)
-                        and math.isfinite(raw_tokens)
-                        and raw_tokens > 0
-                    ):
-                        tokens = int(raw_tokens)
+                tokens = _usage_tokens(payload.get("usage"))
             except (ValueError, TypeError, AttributeError) as exc:
                 raise RuntimeError("Invalid Decisions API response") from exc
             self.record_tokens(event, tokens)
@@ -368,7 +407,7 @@ class ConfiguredEndpoint:
 
 def load_configured_endpoints(env: Mapping[str, str]) -> list[ConfiguredEndpoint] | None:
     """Load explicit endpoints, or return None for the legacy Ollama configuration."""
-    names = ("BASE_URL", "MODEL", "API", "API_KEY", "API_KEY_1", "RPM", "TPM", "RPD", "TIMEOUT_SECONDS")
+    names = ("BASE_URL", "MODEL", "API", "API_KEY", "API_KEY_1", "AUTH", "RPM", "TPM", "RPD", "TIMEOUT_SECONDS")
     if not any(env.get(f"LLM_DECISION_{prefix}{name}") for prefix in ("", "FALLBACK_") for name in names):
         return None
 
@@ -377,8 +416,9 @@ def load_configured_endpoints(env: Mapping[str, str]) -> list[ConfiguredEndpoint
         if not any(values.values()) and not required:
             return None
         api = values["API"].lower()
-        if api not in ("decisions", "openai", "ollama"):
-            raise ValueError(f"LLM_DECISION_{prefix}API must be decisions, openai or ollama")
+        if api not in DECISION_PROTOCOLS and api not in ("openai", "ollama"):
+            protocols = ", ".join(DECISION_PROTOCOLS)
+            raise ValueError(f"LLM_DECISION_{prefix}API must be {protocols}, openai or ollama")
         for name in ("BASE_URL", "MODEL"):
             if not values[name]:
                 raise ValueError(f"LLM_DECISION_{prefix}{name} is required")
@@ -387,7 +427,7 @@ def load_configured_endpoints(env: Mapping[str, str]) -> list[ConfiguredEndpoint
         parsed = urlsplit(values["BASE_URL"])
         if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError(f"LLM_DECISION_{prefix}BASE_URL must be an HTTP(S) URL without credentials or query")
-        if api == "decisions" and parsed.scheme != "https":
+        if api in DECISION_PROTOCOLS and parsed.scheme != "https":
             raise ValueError(f"LLM_DECISION_{prefix}BASE_URL must use HTTPS for Decisions")
 
         def positive_int(name: str) -> int | None:
@@ -410,7 +450,8 @@ def load_configured_endpoints(env: Mapping[str, str]) -> list[ConfiguredEndpoint
         return ConfiguredEndpoint(
             api=api, base_url=values["BASE_URL"], model=values["MODEL"],
             api_key=values["API_KEY"] or "ollama", timeout=timeout,
-            api_key_1=values["API_KEY_1"] if api == "decisions" else "",
+            api_key_1=values["API_KEY_1"] if api in DECISION_PROTOCOLS else "",
+            auth=values["AUTH"].lower(),
             rpm=positive_int("RPM"), tpm=positive_int("TPM"), rpd=positive_int("RPD"),
         )
 

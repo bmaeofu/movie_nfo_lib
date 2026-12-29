@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from threading import Event
 from types import SimpleNamespace
 
@@ -72,6 +73,169 @@ def _decision_pair(monkeypatch, **extra):
     monkeypatch.setattr(llm, "DEEPMODEL", endpoints[0].model)
     monkeypatch.setenv("LLM_DECISION_INDEPENDENT_QUOTAS", "1")
     return endpoints
+
+
+@pytest.mark.parametrize("suffix", ["/v1", "/v1/systemone"])
+def test_protocol_systemone_standalone_rotates_keys_and_counts_usage(
+    monkeypatch, decision_clock, capsys, suffix,
+):
+    endpoint, = load_configured_endpoints(_env(
+        LLM_DECISION_API="systemone",
+        LLM_DECISION_BASE_URL="https://inference.example.test" + suffix,
+        LLM_DECISION_MODEL="custom/plot-v3",
+        LLM_DECISION_API_KEY_1="second-secret",
+    ))
+    calls = []
+
+    def post(url, json, headers, timeout):
+        calls.append((url, json, headers, decision_clock["now"]))
+        if len(calls) == 1:
+            return _response(429, headers={"Retry-After": "60"})
+        return _response(200, {
+            "answers": {"same_movie": {"type": "noul", "noul": 0.91}},
+            "usage": {"input_tokens": 23, "output_tokens": 7},
+        })
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    result = endpoint.decisions("private-plots")
+    assert result.usage.total_tokens == 30
+    assert "Score: 0.91" in result.choices[0].message.content
+    assert [headers for _, _, headers, _ in calls] == [
+        {"Authorization": "Bearer primary-secret"}, {"Authorization": "Bearer second-secret"},
+    ]
+    for url, body, _, now in calls:
+        assert now == 0
+        assert url == "https://inference.example.test/v1/systemone"
+        assert set(body) == {"model", "state", "questions"}
+        assert body["model"] == "custom/plot-v3"
+        assert body["state"] == "private-plots"
+        assert body["questions"]["same_movie"]["type"] == "noul"
+    captured = capsys.readouterr()
+    diagnostics = captured.out + captured.err + repr(endpoint)
+    assert "secret" not in diagnostics and "private-plots" not in diagnostics
+
+
+def test_protocol_batch_translates_criteria_without_mutating_shared_questions(monkeypatch):
+    primary, fallback = load_configured_endpoints(_env(
+        LLM_DECISION_API="systemone",
+        LLM_DECISION_BASE_URL="https://one.example.test/v1",
+        LLM_DECISION_AUTH="x-api-key",
+        LLM_DECISION_FALLBACK_API="decisions",
+        LLM_DECISION_FALLBACK_BASE_URL="https://two.example.test/v1beta",
+        LLM_DECISION_FALLBACK_MODEL="other-model",
+        LLM_DECISION_FALLBACK_API_KEY="fallback-secret",
+        LLM_DECISION_FALLBACK_AUTH="bearer",
+    ))
+    questions = {
+        "fits": {
+            "type": "noul", "instructions": "private-question",
+            "criteria": {"true_description": "matches", "false_description": "unrelated"},
+        },
+        "other": {"type": "noul", "instructions": "another question"},
+    }
+    original = deepcopy(questions)
+    answers = {"fits": {"type": "noul", "noul": 0.91}, "other": {"type": "noul", "noul": 0.12}}
+    calls = []
+    lines = []
+
+    def post(url, json, headers, timeout):
+        calls.append((deepcopy(json), headers))
+        return _response(200, {"answers": answers, "usage": {"input_tokens": 11, "output_tokens": 2}})
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    assert primary.decisions_batch("private-state", questions, log=lines.append) == answers
+    assert questions == original
+    translated = deepcopy(original)
+    translated["fits"]["criteria"] = {"true": "matches", "false": "unrelated"}
+    assert calls[0] == (
+        {"model": primary.model, "state": "private-state", "questions": translated},
+        {"x-api-key": "primary-secret"},
+    )
+    assert any("Token=13 (gemeldet)" in line for line in lines)
+    assert fallback.decisions_batch("private-state", questions, log=lines.append) == answers
+    assert calls[1] == (
+        {"model": fallback.model, "input": "private-state", "questions": original},
+        {"Authorization": "Bearer fallback-secret"},
+    )
+    assert "secret" not in repr(lines) and "private-" not in repr(lines)
+
+
+@pytest.mark.parametrize("systemone_first", [False, True])
+@pytest.mark.parametrize("failure", ["preflight", "runtime", "independent"])
+def test_protocol_mixed_plot_fallback(monkeypatch, systemone_first, failure):
+    systemone = ("systemone", "https://one.example.test/v1", "plot-a", "state")
+    decisions = ("decisions", "https://two.example.test/v1beta", "plot-b", "input")
+    first, second = (systemone, decisions) if systemone_first else (decisions, systemone)
+    endpoints = load_configured_endpoints(_env(
+        LLM_DECISION_API=first[0], LLM_DECISION_BASE_URL=first[1], LLM_DECISION_MODEL=first[2],
+        LLM_DECISION_FALLBACK_API=second[0], LLM_DECISION_FALLBACK_BASE_URL=second[1],
+        LLM_DECISION_FALLBACK_MODEL=second[2], LLM_DECISION_FALLBACK_API_KEY="fallback-secret",
+    ))
+    monkeypatch.setattr(llm, "CLIENTS", {})
+    _configure(monkeypatch, endpoints)
+    monkeypatch.setattr(llm, "DEEPMODEL", first[2])
+    monkeypatch.setenv("LLM_DECISION_INDEPENDENT_QUOTAS", "1" if failure == "independent" else "0")
+    calls = []
+
+    def post(url, json, headers, timeout):
+        calls.append((url, json, headers))
+        if len(calls) == (1 if failure == "preflight" else 2):
+            return _response(503)
+        return _response(200, _answer(0.91))
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    assert llm.independent_decisions_enabled() == (failure == "independent")
+    expected = llm.FALLBACK if failure == "preflight" else llm.PREFERRED
+    assert llm.ensure_llm_preflight(first[2]) == expected
+    assert llm.smart_compare_cached(_PLOT, _PLOT)[0] == 0.91
+    assert llm.comparison_client_key() == llm.FALLBACK
+    assert llm.smart_compare_cached(_PLOT + " Again.", _PLOT)[0] == 0.91
+    routes = [first, second if failure == "preflight" else first, second,
+              first if failure == "independent" else second]
+    assert len(calls) == len(routes)
+    for index, ((url, body, headers), route) in enumerate(zip(calls, routes)):
+        api, base, model, field = route
+        key = "primary-secret" if route == first else "fallback-secret"
+        assert url == f"{base}/{api}"
+        assert headers == ({"Authorization": f"Bearer {key}"} if api == "systemone"
+                           else {"x-goog-api-key": key})
+        assert set(body) == {"model", field, "questions"}
+        assert body["model"] == model
+        assert body["questions"]["same_movie"]["type"] == "noul"
+        if index == 0 or (index == 1 and failure == "preflight"):
+            assert body[field] == "preflight"
+        else:
+            assert _PLOT in body[field]
+
+
+def test_protocol_systemone_explicit_google_header(monkeypatch):
+    endpoint, = load_configured_endpoints(_env(
+        LLM_DECISION_API="systemone", LLM_DECISION_BASE_URL="https://example.test/v1",
+        LLM_DECISION_AUTH="x-goog-api-key",
+    ))
+    calls = []
+
+    def post(url, json, headers, timeout):
+        calls.append((url, headers))
+        return _response(200, _answer(0.91))
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    endpoint.decisions("plots")
+    assert calls == [("https://example.test/v1/systemone", {"x-goog-api-key": "primary-secret"})]
+
+
+@pytest.mark.parametrize("prefix", ["", "FALLBACK_"])
+@pytest.mark.parametrize("invalid, message", [
+    ({"API": "systemone", "BASE_URL": "http://example.test/v1"}, "HTTPS"),
+    ({"API": "decisions", "AUTH": "unknown-secret"}, "AUTH"),
+])
+def test_protocol_rejects_unsafe_configuration(prefix, invalid, message):
+    settings = {"BASE_URL": "https://example.test/v1", "MODEL": "custom", "API_KEY": "key-secret",
+                **invalid}
+    env = _env(**{f"LLM_DECISION_{prefix}{key}": value for key, value in settings.items()})
+    with pytest.raises(ValueError, match=message) as exc:
+        load_configured_endpoints(env)
+    assert "secret" not in str(exc.value)
 
 
 @pytest.mark.parametrize("flag", ["1", " true ", "YES", "On"])
