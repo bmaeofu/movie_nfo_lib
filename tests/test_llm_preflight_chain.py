@@ -122,7 +122,8 @@ def test_preflight_explains_mixed_chain_without_secrets_or_extra_requests(monkey
     probes = _configure_local_probe(monkeypatch, set())
     calls = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append(json["model"])
         return _response(503, {"error": "private-body"}) if len(calls) == 1 else _response(200, _answer())
 
@@ -177,7 +178,8 @@ def test_decision_preflight_is_a_real_request_and_primary_wins(monkeypatch):
     )
     calls = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append((url, json, headers, timeout))
         return _response(200, _answer())
 
@@ -216,7 +218,8 @@ def test_decision_fallback_precedes_local_ollama(monkeypatch, fallback_ok, phase
     if phase == "preflight":
         probes = _configure_local_probe(monkeypatch, {"http://local-primary:11434/v1"})
 
-        def post(url, json, headers, timeout):
+        def post(url, json, headers, timeout, allow_redirects):
+            assert allow_redirects is False
             return _response(200, _answer()) if attempt(json["model"]) else _response(503)
 
         monkeypatch.setattr(llm.requests, "post", post)

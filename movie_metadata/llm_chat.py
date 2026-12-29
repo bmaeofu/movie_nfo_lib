@@ -8,10 +8,12 @@ import os
 import time
 import urllib.error
 import urllib.request
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
-from .llm_budget import BudgetPool, DailyLimitReached
+from . import ollama_slots
+from .llm_budget import BudgetPool, QuotaExhausted
 
 USER_AGENT = "movie-metadata/llm-chat"
 TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504})
@@ -27,27 +29,34 @@ class Settings:
     base_url: str = field(default="", repr=False)
     model: str = ""
     api_key: str = field(default="", repr=False)
+    credentials: tuple[str, ...] = field(default=(), repr=False, kw_only=True)
+    projects: tuple[str, ...] = field(default=(), kw_only=True)
     num_ctx: int | None = None
     reasoning: str = ""
     timeout: float = 15.0
     slow_timeout: float = 45.0
     result_chars: int = 4000
-    rpm: int = 10
+    rpm: int | None = 10
     chunk_size: int = 20
     tpm: int | None = None
     rpd: int | None = None
     budget: BudgetPool = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        self.budget = BudgetPool(self.base_url, self.model, (self.api_key,),
-                                 rpm=self.rpm if self.rpm > 0 else None,
+        if not self.credentials:
+            self.credentials = (self.api_key,)
+        elif len(set(self.credentials)) != len(self.credentials):
+            raise ValueError("Duplicate credentials")
+        self.budget = BudgetPool(self.base_url, self.model, self.credentials,
+                                 projects=self.projects or None,
+                                 rpm=self.rpm if self.rpm and self.rpm > 0 else None,
                                  tpm=self.tpm, rpd=self.rpd)
 
     def enabled(self) -> bool:
         return bool(self.base_url.strip() and self.model.strip())
 
     def fallback_ready(self) -> bool:
-        return self.enabled() and bool(self.api_key.strip())
+        return self.enabled() and any(key.strip() for key in self.credentials)
 
     @classmethod
     def for_paid(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -115,7 +124,7 @@ def describe_paid_fallback(log: Callable[[str], None], env: Mapping[str, str] | 
 
 
 def _request_interval(settings: Settings) -> float:
-    return 60.0 / settings.rpm if settings.rpm > 0 else 0.0
+    return 60.0 / settings.rpm if not settings.projects and settings.rpm and settings.rpm > 0 else 0.0
 
 
 def _pace(interval: float, last_request: float) -> float:
@@ -134,13 +143,21 @@ def _endpoint_base(settings: Settings) -> str:
 
 
 class RequestError(RuntimeError):
-    """Keep provider details for quota detection, never in the log message."""
+    """Retain a quota signal, not the upstream error body."""
 
     def __init__(self, status: int, detail: str, retry_after: str | None = None) -> None:
         super().__init__(f"HTTP {status}")
         self.status = status
-        self.detail = detail
+        self.detail = "quota" if status == 429 and any(hint in detail.lower() for hint in QUOTA_HINTS) else ""
         self.retry_after = retry_after
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
 
 
 def _http_post(url: str, payload: dict[str, Any], headers: dict[str, str],
@@ -148,7 +165,7 @@ def _http_post(url: str, payload: dict[str, Any], headers: dict[str, str],
     request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST",
                                      headers={"Content-Type": "application/json", **headers})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _opener.open(request, timeout=timeout) as response:
             return response.status, response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         with exc:
@@ -176,9 +193,6 @@ def _tokens(data: dict[str, Any], ollama: bool, estimate: int) -> int:
 
 def _ask(settings: Settings, messages: Sequence[dict[str, str]]) -> str:
     """One turn; each timeout or optional-field retry reserves independently."""
-    headers = {"User-Agent": USER_AGENT}
-    if settings.api_key:
-        headers["Authorization"] = f"Bearer {settings.api_key}"
     ollama = settings.api == "ollama"
     url = _endpoint_base(settings) + ("/api/chat" if ollama else "/chat/completions")
     payload: dict[str, Any] = {"model": settings.model, "messages": messages}
@@ -197,13 +211,23 @@ def _ask(settings: Settings, messages: Sequence[dict[str, str]]) -> str:
     estimate = max(1, (prompt_chars + settings.result_chars) // 3)
     timeout = settings.timeout
     budget = settings.budget
+    excluded = frozenset()
+    failure = None
     while True:
         try:
-            _, event = budget.acquire(estimate, wait=True)
-        except DailyLimitReached as exc:
-            raise RequestError(429, "daily quota exhausted") from exc
+            index, event = budget.acquire(estimate, wait=not settings.projects and not excluded,
+                                          exclude=excluded)
+        except QuotaExhausted as exc:
+            if failure is not None:
+                raise failure from None
+            raise RequestError(429, "quota exhausted") from exc
         try:
-            status, body = _http_post(url, payload, headers, timeout)
+            headers = {"User-Agent": USER_AGENT}
+            key = settings.credentials[index]
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            with ollama_slots.slot(settings.base_url, settings.model) if ollama else nullcontext():
+                status, body = _http_post(url, payload, headers, timeout)
             if not 200 <= status < 300:
                 raise RequestError(status, body)
             data = json.loads(body)
@@ -221,15 +245,25 @@ def _ask(settings: Settings, messages: Sequence[dict[str, str]]) -> str:
                 payload = {k: v for k, v in payload.items() if k != "reasoning_effort"}
                 timeout = settings.timeout
                 continue
-            if settings.api_key:
-                exc.detail = exc.detail.replace(settings.api_key, "[redacted]")
-            exc.detail = exc.detail[:300]
-            raise
-        except TimeoutError:
-            budget.release(event)
-            if timeout >= settings.slow_timeout:
+            if exc.status not in (401, 403, 408, 429) and not 500 <= exc.status < 600:
                 raise
-            timeout = settings.slow_timeout
+            if exc.status != 429:
+                failure = exc
+            excluded = excluded | {index}
+            if len(excluded) == len(budget):
+                raise failure or exc
+            timeout = settings.timeout
+            continue
+        except OSError as exc:
+            budget.release(event)
+            if isinstance(exc, TimeoutError) and timeout < settings.slow_timeout:
+                timeout = settings.slow_timeout
+                if len(budget) == 1:
+                    continue
+            failure = TimeoutError() if isinstance(exc, TimeoutError) else ConnectionError("Chat request failed")
+            excluded = excluded | {index}
+            if len(excluded) == len(budget):
+                raise failure from None
             continue
         except BaseException:
             # Even interruption must not leave a phantom in-flight request.
@@ -258,17 +292,18 @@ class ChatSession:
                 log(f"FALLBACK: {settings.model}")
             interval = _request_interval(settings)
             for attempt in range(2):
-                self._last_request[settings.model] = _pace(interval, self._last_request.get(settings.model, 0))
+                if interval:
+                    self._last_request[settings.model] = _pace(interval, self._last_request.get(settings.model, 0))
                 try:
                     return _ask(settings, messages)
                 except RequestError as exc:
-                    if exc.status == 429 and any(hint in exc.detail.lower() for hint in QUOTA_HINTS):
+                    if exc.status == 429 and (settings.projects or exc.detail == "quota"):
                         self._exhausted.add(settings.model)
-                    elif not attempt and exc.status in TRANSIENT_STATUS and settings is self.primary:
+                    elif not settings.projects and not attempt and exc.status in TRANSIENT_STATUS and settings is self.primary:
                         log(f"RETRY: {exc}")
                         time.sleep(max(RETRY_DELAY_SECONDS, interval))
                         continue
-                    elif not attempt:
+                    elif exc.status != 429:
                         raise
                     if settings is self.paid or not self.paid:
                         raise

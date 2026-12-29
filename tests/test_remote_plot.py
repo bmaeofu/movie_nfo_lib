@@ -4,129 +4,119 @@ from types import SimpleNamespace
 
 import pytest
 
-from movie_metadata import llm
+from movie_metadata import llm, llm_client
 from movie_metadata.llm_budget import BudgetPool, budget_database
 from movie_metadata.llm_provider import ConfiguredEndpoint
 
 
 PLOT = 'A woman takes a train across the country to find her long lost brother.'
-PAIR = {'nfo': PLOT, 'txt': PLOT}
+
+
+def typed(name):
+    return llm_client.RemoteRoute('route-' + name, 'decisions', name, typed=True)
+
+
+def chat(name, cap=None):
+    return llm_client.RemoteRoute('route-' + name, 'ollama', name, max_output_tokens=cap)
 
 
 @pytest.fixture
-def endpoints(monkeypatch):
-    monkeypatch.setenv('LLM_DECISION_INDEPENDENT_QUOTAS', 'true')
-    monkeypatch.setattr(llm, 'DEEPMODEL', 'first')
-    clients = {}
-    for key, name in [(llm.PREFERRED, 'first'), (llm.FALLBACK, 'second')]:
-        url = f'https://user:secret@{name}.example/private-secret?secret=1'
-        ep = ConfiguredEndpoint('decisions', url, name, 'api-secret')
-        clients[key] = dict(client=ep, endpoint=ep, model=name, base_url=url)
-    monkeypatch.setattr(llm, 'CLIENTS', clients)
+def remote(monkeypatch):
+    state = SimpleNamespace(tasks={'decision': (typed('first'), typed('second'))},
+                            calls=[], revision=1, failures={}, results={}, independent=True)
+
+    def discover():
+        state.calls.append('tasks')
+        return llm_client.Catalog(state.revision, state.independent, state.tasks, None)
+
+    def request(operation, payload):
+        name = (payload.get('id') or payload['model']).removeprefix('route-')
+        state.calls.append(name)
+        if name in state.failures:
+            raise llm_client.ServiceError(state.failures[name], 'private-secret')
+        if operation == 'decisions':
+            assert payload['questions'] == {'same_movie': {'type': 'noul', 'instructions': llm.DECISION_QUESTION}}
+            text = payload['input_text']
+            assert text == 'preflight' or ('NFO:' in text and 'TXT:' in text and PLOT in text)
+            return {'model': name, 'usage': {'total_tokens': 13},
+                    'answers': {'same_movie': {'type': 'noul', 'noul': state.results.get(name, 0.83)}}}
+        assert operation == 'chat/completions'
+        state.messages.append(payload)
+        return {'model': name, 'usage': {'total_tokens': 30}, 'choices': [{
+            'message': {'content': 'Score: 0.87'}, 'finish_reason': state.results.get(name, 'stop'),
+        }]}
+
+    state.messages = []
+    state.request = request
+    monkeypatch.setattr(llm_client, 'enabled', lambda: True)
+    monkeypatch.setattr(llm_client, 'discover', discover)
+    monkeypatch.setattr(llm_client, 'request', request)
+    monkeypatch.setattr(llm, 'CLIENTS', {})
     monkeypatch.setattr(llm, 'SMART_COMPARE_CACHE', {})
-    monkeypatch.setattr(llm, 'active_client_key', llm.FALLBACK)
-    monkeypatch.setattr(llm, '_active_client_model', 'first')
-    return clients
-
-
-def response(status):
-    return SimpleNamespace(status_code=status, headers={}, json=lambda: {
-        'answers': {'same_movie': {'type': 'noul', 'noul': 0.83}}})
-
-
-def test_fresh_preflight_and_request_isolation(endpoints, monkeypatch):
-    calls = []
-    barrier = Barrier(2, timeout=3)
-
-    def post(url, json, **kwargs):
-        calls.append(json['model'])
-        if json['input'] != 'preflight':
-            barrier.wait()
-        return response(200)
-
-    monkeypatch.setattr(llm.requests, 'post', post)
-    for _ in range(2):
-        preflight = llm.handle_plot('preflight', {})
-        assert preflight['ok'] and preflight['independent'] and preflight['model'] == 'first'
-        assert 'secret' not in str(preflight)
-    with ThreadPoolExecutor(2) as pool:
-        primary, fallback = pool.map(lambda data: llm.handle_plot('plot', data), [PAIR, dict(PAIR, fallback_only=True)])
-    assert [primary['model'], fallback['model']] == ['first', 'second']
-    assert primary['score'] == fallback['score'] == 0.83
-    assert calls[:2] == ['first', 'first'] and sorted(calls[2:]) == ['first', 'second']
-    assert llm.active_client_key == llm.FALLBACK and not llm.SMART_COMPARE_CACHE
-
-
-@pytest.mark.parametrize('bad', [{'url': 'https://other.example'}, {'model': 'other'}, {'max_tokens_deep': True},
-                                 {'max_tokens_deep': 10**9}, {'fallback_only': 1}, {'role': 'other'}])
-def test_plot_rejects_unsafe_options(endpoints, bad):
-    with pytest.raises(ValueError):
-        llm.handle_plot('plot', {**PAIR, **bad})
-
-
-@pytest.fixture
-def remote(endpoints, monkeypatch):
-    requests = []
-
-    def request(operation, payload=None):
-        requests.append((operation, payload))
-        return llm.handle_plot(operation, payload or {})
-
-    monkeypatch.setattr(llm.llm_client, 'enabled', lambda: True)
-    monkeypatch.setattr(llm.llm_client, 'request', request)
     monkeypatch.setattr(llm, '_remote_preflight', None)
-    return requests
+    monkeypatch.setattr(llm, '_PROMPT_ID_BY_MODEL', {'spark': 'a', 'backup': 'b'})
+    monkeypatch.setattr(llm, '_SCORE_PROMPTS', {'a': 'First prompt', 'b': 'Second prompt'})
+    monkeypatch.setattr(llm.requests, 'post', lambda *a, **kw: pytest.fail('local provider'))
+    with llm.plot_comparison_scope(lambda: None, lambda: None):
+        yield state
 
 
-def test_remote_retry_cache_and_report(remote, monkeypatch, tmp_path, capsys):
-    calls = []
+def test_remote_retry_cache_and_report(remote, tmp_path, capsys):
     notifications = []
-
-    def post(url, json, **kwargs):
-        calls.append(json['model'])
-        return response(503 if len(calls) == 2 else 200)
-
-    monkeypatch.setattr(llm.requests, 'post', post)
-    assert not remote
     assert llm.ensure_llm_preflight(None) == llm.PREFERRED
-    assert llm.ensure_llm_preflight(None) == llm.PREFERRED  # CLI and scan both check.
+    assert llm.ensure_llm_preflight(None) == llm.PREFERRED
     assert llm.independent_decisions_enabled()
-    with llm.plot_comparison_scope(lambda: notifications.append(len(calls)), lambda: None):
+    remote.failures['first'] = 503
+    with llm.plot_comparison_scope(lambda: notifications.append(len(remote.calls)), lambda: None):
         result = llm.smart_compare_cached(PLOT, PLOT)
         assert result[0] == 0.83 and 'Deep model used: second' in result[1]
-        assert llm.smart_compare_cached(PLOT + ' Again.', PLOT)[0] == 0.83
+        assert 'tokens_used: 13' in result[1]
+        remote.failures.clear()
+        remote.results['first'] = 0.02
+        assert llm.smart_compare_cached(PLOT + ' Again.', PLOT)[0] == 0.02
         assert llm.smart_compare_cached(PLOT, PLOT) == result
         key = llm.comparison_client_key()
         assert key == llm.FALLBACK
-        model = llm.model_for_client(key, None)
+        model = llm.model_for_client(key)
         assert model == 'second'
         llm.write_plot_comparison_file(base_path=str(tmp_path / 'film'), used_instance=key, used_model=model)
     report = (tmp_path / 'film.plot.txt').read_text(encoding='utf-8')
-    assert 'Used URL: https://second.example' in report and 'Used Model: second' in report
-    assert 'secret' not in report + str(remote) + capsys.readouterr().out
-    assert notifications == [2] and calls == ['first', 'first', 'second', 'first']
-    assert [op for op, _ in remote] == ['preflight', 'plot', 'plot', 'plot']
+    assert 'Used API: decisions' in report and 'Used Model: second' in report
+    assert 'secret' not in report + capsys.readouterr().out
+    assert notifications == [3] and remote.calls == ['tasks', 'first', 'first', 'second', 'first']
 
 
-def test_failed_primary_preflight_excluded(remote, monkeypatch):
-    calls = []
-
-    def post(url, json, **kwargs):
-        calls.append(json['model'])
-        return response(503 if json['model'] == 'first' else 200)
-
-    monkeypatch.setattr(llm.requests, 'post', post)
+def test_failed_primary_preflight_excluded(remote):
+    remote.tasks['decision'] += (typed('third'),)
+    remote.failures = {'first': 503, 'second': 429}
     assert llm.ensure_llm_preflight(None) == llm.FALLBACK
+    remote.failures.clear()
     assert llm.smart_compare_cached(PLOT, PLOT)[0] == 0.83
-    assert calls == ['first', 'second', 'second']
+    assert remote.calls == ['tasks', 'first', 'second', 'third', 'third']
+
+
+def test_local_recovers_after_failed_preflight_and_wire_failure(remote, capsys):
+    remote.tasks['plot_local'] = (chat('spark'), chat('backup'))
+    remote.failures = {'first': 503, 'second': 429, 'spark': 503}
+    assert llm.ensure_llm_preflight(None) == llm.LOCAL_FALLBACK
+    assert remote.messages[0]['messages'] == [{'role': 'user', 'content': 'ping'}]
+    assert remote.messages[0]['max_tokens'] == 1
+    assert llm.smart_compare_cached(PLOT, PLOT)[0] == 0.87
+    assert llm.comparison_client_key() == llm.LOCAL_FALLBACK
+    remote.failures.clear()
+    assert llm.smart_compare_cached(PLOT, PLOT + ' More.')[0] == 0.87
+    assert llm.comparison_client_key() == llm.LOCAL_PREFERRED
+    assert remote.calls == ['tasks', 'first', 'second', 'spark', 'backup', 'spark', 'backup', 'spark']
+    assert [p['messages'][0]['content'] for p in remote.messages[1:]] == ['Second prompt', 'First prompt']
+    logs = capsys.readouterr().out
+    assert 'secret' not in logs and 'HTTP 429' in logs and 'Gewählt' in logs
 
 
 def test_no_local_retry_on_transport_failure(remote, monkeypatch, capsys):
-    def fail(*args):
+    def fail():
         raise RuntimeError('secret')
 
-    monkeypatch.setattr(llm.llm_client, 'request', fail)
-    monkeypatch.setattr(llm.requests, 'post', lambda *a, **kw: pytest.fail('local provider'))
+    monkeypatch.setattr(llm_client, 'discover', fail)
     with pytest.raises(RuntimeError) as error:
         llm.ensure_llm_preflight(None)
     explanation = llm.smart_compare_cached(PLOT, PLOT)[1]
@@ -134,16 +124,102 @@ def test_no_local_retry_on_transport_failure(remote, monkeypatch, capsys):
     assert 'secret' not in str(error.value) + explanation + capsys.readouterr().out
 
 
-def test_disabled_preflight_has_no_probes(remote, endpoints, monkeypatch):
-    for info in endpoints.values():
-        info['disabled'] = True
-    monkeypatch.setattr(llm.requests, 'post', lambda *a, **kw: pytest.fail('disabled provider'))
+def test_disabled_preflight_has_no_probes(remote):
+    remote.tasks = {'regex': (chat('spark'),)}
     with pytest.raises(RuntimeError):
         llm.ensure_llm_preflight(None)
     assert not llm.independent_decisions_enabled()
+    assert remote.calls == ['tasks']
 
 
-def test_remote_chat_retries_and_charges_each_request(remote, monkeypatch, tmp_path):
+def test_remote_chat_retries_and_respects_cap(remote, monkeypatch):
+    remote.tasks = {'decision': (chat('spark', 160),)}
+    cfg = llm.RunConfig(max_tokens_deep=100)
+    assert llm.ensure_llm_preflight(None) == llm.PREFERRED
+    remote.results['spark'] = 'length'
+
+    def complete(operation, payload):
+        reply = remote.request(operation, payload)
+        remote.results.clear()
+        return reply
+
+    monkeypatch.setattr(llm_client, 'request', complete)
+    assert llm.smart_compare_cached(PLOT, PLOT, cfg)[0] == 0.87
+    assert cfg.max_tokens_deep == 160
+    assert [p['max_tokens'] for p in remote.messages] == [1, 100, 160]
+    assert remote.messages[-1]['temperature'] == 0
+
+
+def test_stale_route_rebuilds_prompt_once_and_cache_tracks_revision(remote):
+    llm.ensure_llm_preflight(None)
+    remote.tasks = {'plot_local': (chat('spark', 180),)}
+    remote.revision += 1
+    remote.failures['first'] = 404
+    assert llm.smart_compare_cached(PLOT, PLOT)[0] == 0.87
+    assert remote.calls == ['tasks', 'first', 'first', 'tasks', 'spark']
+    assert remote.messages[-1]['messages'][0]['content'] == 'First prompt'
+    assert remote.messages[-1]['max_tokens'] == 180
+    assert llm.smart_compare_cached(PLOT, PLOT)[0] == 0.87
+    assert remote.calls.count('spark') == 1
+    llm._SCORE_PROMPTS['a'] = 'New prompt'
+    assert llm.smart_compare_cached(PLOT, PLOT)[0] == 0.87
+    assert remote.calls.count('spark') == 2
+
+
+def test_tiny_probability_is_not_rounded_or_retried(remote):
+    remote.results['first'] = 1e-8
+    llm.ensure_llm_preflight(None)
+    assert llm.smart_compare_cached(PLOT, PLOT)[0] == 1e-8
+    assert remote.calls == ['tasks', 'first', 'first']
+
+
+def test_exhausted_chat_cap_does_not_reduce_next_models_budget(remote):
+    remote.tasks = {'plot_local': (chat('spark', 10), chat('backup', 200))}
+    remote.results['spark'] = 'length'
+    llm.ensure_llm_preflight(None)
+    score, explanation = llm.smart_compare_cached(PLOT, PLOT, llm.RunConfig(max_tokens_deep=100))
+    assert score == 0.87 and 'tokens_passed: 100' in explanation
+    assert [p['max_tokens'] for p in remote.messages] == [1, 10, 100]
+
+
+def test_stale_id_cannot_resubmit_failed_primary_or_retry_same_route(remote):
+    llm.ensure_llm_preflight(None)
+    remote.tasks = {'decision': (typed('first'), typed('second'), typed('third'))}
+    remote.revision += 1
+    remote.failures = {'first': 503, 'second': 404, 'third': 404}
+    assert llm.smart_compare_cached(PLOT, PLOT)[1].startswith('LLM error:')
+    assert remote.calls == ['tasks', 'first', 'first', 'second', 'tasks', 'third']
+
+
+def test_policy_is_terminal_and_short_plots_need_no_service(remote):
+    assert llm.smart_compare_cached('short', PLOT)[1].startswith('Insufficient')
+    assert not remote.calls
+    llm.ensure_llm_preflight(None)
+    remote.failures['first'] = 422
+    assert '422' in llm.smart_compare_cached(PLOT, PLOT)[1]
+    assert remote.calls == ['tasks', 'first', 'first']
+
+
+def test_concurrent_provenance_after_typed_fallback(remote, monkeypatch):
+    llm.ensure_llm_preflight(None)
+    barrier = Barrier(2, timeout=3)
+
+    def request(operation, payload):
+        if payload['id'] == 'route-first' and 'Again' in payload['input_text']:
+            raise llm_client.ServiceError(503, 'secret')
+        barrier.wait()
+        return remote.request(operation, payload)
+
+    def compare(text):
+        llm.smart_compare_cached(text, PLOT)
+        return llm.model_for_client(llm.comparison_client_key())
+
+    monkeypatch.setattr(llm_client, 'request', request)
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(compare, [PLOT, PLOT + ' Again.'])) == ['first', 'second']
+
+
+def test_direct_chat_retries_and_charges_each_request(monkeypatch, tmp_path):
     db = tmp_path / 'ledger.sqlite'
     model = 'llama3:8b-instruct-q5_K_M'
     ep = ConfiguredEndpoint('openai', 'https://example.test/v1', model, 'api-secret')
@@ -158,10 +234,13 @@ def test_remote_chat_retries_and_charges_each_request(remote, monkeypatch, tmp_p
     ep.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     info = dict(client=ep, endpoint=ep, model=model, base_url=ep.base_url)
     monkeypatch.setattr(llm, 'CLIENTS', {llm.PREFERRED: info})
+    monkeypatch.setattr(llm_client, 'enabled', lambda: False)
+    monkeypatch.setattr(llm, 'active_client_key', None)
+    monkeypatch.setattr(llm, '_active_client_model', None)
     cfg = llm.RunConfig(max_tokens_deep=100)
     with budget_database(db):
-        assert llm.ensure_llm_preflight(None) == llm.PREFERRED
-        assert llm.smart_compare_cached(PLOT, PLOT, cfg)[0] == 0.94
+        assert llm.ensure_llm_preflight(llm.DEEPMODEL) == llm.PREFERRED
+        assert llm.smart_compare(PLOT, PLOT, cfg)[0] == 0.94
         assert cfg.max_tokens_deep == 200 and calls == [1, 100, 200]
         usage, = ep.budget.snapshot(path=db)
         assert usage['tokens_minute'] == 90 and usage['requests_day'] == 3
@@ -177,6 +256,11 @@ def test_native_quota_correction_and_429_release(monkeypatch, tmp_path, explicit
         ep = ConfiguredEndpoint('ollama', url, model, 'ollama')
         info.update(endpoint=ep, client=ep)
     monkeypatch.setattr(llm, 'CLIENTS', {llm.PREFERRED: info})
+    monkeypatch.setattr(llm_client, 'enabled', lambda: False)
+    monkeypatch.setattr(llm, 'active_client_key', None)
+    monkeypatch.setattr(llm, '_active_client_model', None)
+    monkeypatch.setattr(llm, 'VERIFIED_MODELS_BY_CLIENT', {})
+    monkeypatch.setattr(llm, 'UNAVAILABLE_MODELS_BY_CLIENT', {})
     monkeypatch.setattr(llm, 'OLLAMA_NUM_CTX', 4096)
     monkeypatch.setattr(llm, 'check_ollama_instance_and_model', lambda *a, **kw: {'instance_available': True})
     calls = []
@@ -190,10 +274,10 @@ def test_native_quota_correction_and_429_release(monkeypatch, tmp_path, explicit
 
     monkeypatch.setattr(llm.requests, 'post', post)
     with budget_database(db):
-        assert llm.handle_plot('preflight', {})['ok']
-        assert llm.handle_plot('plot', PAIR)['score'] == 0.82
-        failed = llm.handle_plot('plot', PAIR)
-        assert failed['explanation'].startswith('LLM error:')
+        assert llm.ensure_llm_preflight(llm.DEEPMODEL) == llm.PREFERRED
+        assert llm.smart_compare(PLOT, PLOT)[0] == 0.82
+        failed = llm.smart_compare(PLOT, PLOT)
+        assert failed[1].startswith('LLM error:')
         assert 'secret' not in str(failed) + capsys.readouterr().out
         usage, = BudgetPool(url, model, ('ollama',)).snapshot(path=db)
         assert usage['requests_day'] == 2 and usage['tokens_minute'] == 38

@@ -1,69 +1,174 @@
-"""Exercise the service boundary offline: no provider URL or key can come from a caller."""
+"""Exercise the shared gateway client without providers or local credentials."""
 
-import json
+from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
 
 import pytest
-from movie_metadata import llm_service, llm_chat
+import requests
+
+from movie_metadata import llm_client as client
+
+
+@pytest.fixture(autouse=True)
+def gateway(monkeypatch):
+    monkeypatch.setenv('LLM_SERVICE_URL', 'https://gateway.invalid/prefix/')
+    monkeypatch.setattr(requests.sessions.Session, 'send', lambda *a, **k: pytest.fail('unexpected HTTP'))
+
+
+def response(data, status=200):
+    return SimpleNamespace(status_code=status, json=lambda: data)
 
 
 @pytest.fixture
-def configured(monkeypatch, tmp_path):
-    import os
-    for name in list(os.environ):
-        if name.startswith(('LLM_', 'OLLAMA_')):
-            monkeypatch.delenv(name)
-    env = {
-        'LLM_DECISION_API': 'systemone', 'LLM_DECISION_BASE_URL': 'https://one.invalid/v1',
-        'LLM_DECISION_MODEL': 'primary', 'LLM_DECISION_API_KEY': 'private1', 'LLM_DECISION_RPD': '1',
-        'LLM_CHAT_MODEL': 'chat', 'LLM_CHAT_API_KEY': 'private2', 'LLM_CHAT_BASE_URL': 'https://two.invalid/v1',
-        'LLM_BUDGET_DB': str(tmp_path / 'ledger.sqlite'),
-    }
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    from movie_metadata.llm_budget import budget_database
-    with budget_database(env['LLM_BUDGET_DB']):
-        yield env
+def catalog():
+    first = dict(id='one', api='systemone', model='primary', typed=True, timeout_seconds=30,
+                 parallelism=3, max_output_tokens=None, allow_queries=False)
+    second = dict(first, id='two', api='ollama', model='local', typed=False, max_output_tokens=200)
+    return dict(revision=7, independent_quotas=True, tasks=[
+        dict(id='decision', name='Decision', kind='decision', steps=[first, second]),
+    ], paid=dict(second, id='standby', api='openai', model='paid'))
 
 
-def test_model_metadata_classification_and_budget(configured, monkeypatch):
-    models = llm_service.handle('models', {})
-    assert models['models'] == [{'name': 'primary', 'ollama': False}]
-    assert models['classification']['decisions'] == ['systemone:primary']
-    assert 'private' not in json.dumps(models)
-    def post(url, json, headers, **kwargs):
-        assert url == 'https://one.invalid/v1/systemone'
-        assert json['state'] == '1. Short story'
-        assert json['questions']['dok']['instructions'] == 'Item 1: documentary?'
-        return SimpleNamespace(status_code=200, headers={}, json=lambda: {
-            'answers': {'dok': {'type': 'noul', 'noul': 0.75}}, 'usage': {'input_tokens': 8, 'output_tokens': 2}})
-    monkeypatch.setattr('requests.post', post)
-    body = {'task': 'genre', 'threshold': 0.7, 'system': 'Classify', 'menu': 'Allowed: dok',
-            'questions': {'dok': {'type': 'noul', 'instructions': 'Item {index}: documentary?'}},
-            'items': [{'name': 'A', 'text': 'Short story', 'chat': {'dateiname': 'A'}}]}
-    result = llm_service.handle('classify', body)
-    assert result['results'][0]['category'] == 'dok'
-    assert result['results'][0]['model'] == 'systemone:primary'
-    assert result['results'][0]['index'] == 0
-    assert 'private' not in json.dumps(result)
-    status = llm_service.handle('budgets', {})
-    assert status['budgets'][0]['tokens_minute'] == 10
-    assert 'private' not in json.dumps(status) and 'https:' not in json.dumps(status)
+def test_fresh_discovery_preserves_order_and_paid_separation(monkeypatch, catalog):
+    def get(url, **kwargs):
+        assert url == 'https://gateway.invalid/prefix/v1/tasks'
+        assert kwargs['allow_redirects'] is False
+        return response(catalog)
+
+    monkeypatch.setattr(requests, 'get', get)
+    result = client.discover()
+    assert result.revision == 7 and result.independent_quotas
+    first, second = result.tasks['decision']
+    assert first.typed and first.id == 'one' and first.parallelism == 3
+    assert second.model == 'local' and second.max_output_tokens == 200
+    assert result.paid.model == 'paid'
+    with pytest.raises(FrozenInstanceError):
+        first.id = 'other'
+    catalog.update(revision=8, tasks=[], paid=None)
+    assert client.discover() == client.Catalog(8, True, {}, None)
 
 
-def test_review_uses_service_chat_only(configured, monkeypatch):
-    monkeypatch.setattr(llm_chat, '_http_post', lambda *args: (200, json.dumps({
-        'choices': [{'message': {'content': 'answer'}}]})))
-    reply = llm_service.handle('classify', {'task': 'review', 'messages': [{'role': 'user', 'content': 'hello'}]})
-    assert reply['answer'] == 'answer' and reply['model'] == 'chat'
+@pytest.mark.parametrize('bad', [dict(revision=True), dict(independent_quotas='false'), dict(tasks={}),
+                                 dict(paid='model')])
+def test_reject_malformed_catalog(monkeypatch, catalog, bad):
+    monkeypatch.setattr(client, 'request', lambda op: catalog | bad)
+    with pytest.raises(RuntimeError):
+        client.discover()
 
 
-@pytest.mark.parametrize('operation, payload', [
-    ('models', {'api_key': 'x'}), ('budgets', {'path': 'file'}), ('unknown', {}),
-    ('classify', {'task': 'review', 'messages': [], 'url': 'https://example.test'}),
-    ('classify', {'task': 'genre', 'items': [], 'cache_name': '/tmp/evil'}),
-    ('classify', {'task': 'review', 'messages': [{'role': 'user', 'content': {'file': '/etc/hosts'}}]}),
-])
-def test_no_client_config_or_file_access(configured, operation, payload):
+@pytest.mark.parametrize('bad', [dict(parallelism=0), dict(timeout_seconds=float('nan')),
+                                 dict(id=''), dict(model=None), dict(typed=False),
+                                 dict(max_output_tokens=True), dict(allow_queries=1)])
+def test_reject_malformed_route(monkeypatch, catalog, bad):
+    catalog['tasks'][0]['steps'][0].update(bad)
+    monkeypatch.setattr(client, 'request', lambda op: catalog)
+    with pytest.raises(RuntimeError):
+        client.discover()
+
+
+def test_repeated_route_cannot_replay_inference(monkeypatch, catalog):
+    steps = catalog['tasks'][0]['steps']
+    steps.append(steps[0])
+    monkeypatch.setattr(client, 'request', lambda op: catalog)
+    with pytest.raises(RuntimeError):
+        client.discover()
+
+
+def test_decisions_response_retains_provenance(monkeypatch):
+    result = dict(answers={}, model='actual', usage={'total_tokens': 17})
+    monkeypatch.setattr(client, 'request', lambda op, payload: result)
+    route = client.RemoteRoute('one', 'decisions', 'primary', typed=True)
+    assert route.decisions_response('Story', {}) == result
+
+
+def test_decisions_preserve_question_and_uncertainty(monkeypatch):
+    route = client.RemoteRoute('one', 'decisions', 'primary', typed=True)
+    questions = {'dok': {'type': 'noul', 'instructions': 'Documentary?'}}
+    answers = {'dok': {'type': 'noul', 'noul': 0.46}}
+
+    def post(url, **kwargs):
+        assert url == 'https://gateway.invalid/prefix/v1/decisions'
+        assert kwargs['allow_redirects'] is False
+        assert kwargs['json'] == dict(id='one', input_text='Story', questions=questions)
+        return response(dict(answers=answers, model='primary', usage={'total_tokens': 10}))
+
+    monkeypatch.setattr(requests, 'post', post)
+    assert route.decisions_batch('Story', questions) == answers
+
+
+def test_chat_preserves_response_and_only_sends_supplied_overrides(monkeypatch):
+    route = client.RemoteRoute('two', 'ollama', 'local')
+    messages = [dict(role='user', content='hello')]
+    result = dict(model='local', choices=[dict(message=dict(content='answer'), finish_reason='length')],
+                  usage=dict(total_tokens=5))
+    sent = []
+
+    def post(url, **kwargs):
+        assert url == 'https://gateway.invalid/prefix/v1/chat/completions'
+        assert kwargs['allow_redirects'] is False
+        sent.append(kwargs['json'])
+        return response(result)
+
+    monkeypatch.setattr(requests, 'post', post)
+    assert route.complete(messages) == result
+    options = dict(temperature=0, max_tokens=200, response_format={'type': 'json_object'})
+    assert route.complete(messages, **options) == result
+    assert sent == [dict(model='two', messages=messages), dict(model='two', messages=messages, **options)]
+
+
+@pytest.mark.parametrize('status', [307, 404, 422, 429, 503])
+def test_no_replay_and_safe_http_error(monkeypatch, status):
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(url)
+        return response({'detail': {'field': 'max_tokens', 'limit': 200, 'input': 'private'}}, status)
+
+    monkeypatch.setattr(requests, 'post', post)
+    route = client.RemoteRoute('one', 'decisions', 'primary', typed=True)
+    with pytest.raises(client.ServiceError) as error:
+        route.decisions_batch('Story', {}, attempts=4, wait=True)
+    assert len(calls) == 1 and error.value.status_code == status
+    assert 'private' not in str(error.value)
+    if status == 422:
+        assert error.value.field == 'max_tokens' and error.value.limit == 200
+
+
+def test_no_replay_after_timeout(monkeypatch):
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append(url)
+        raise requests.Timeout('private')
+
+    monkeypatch.setattr(requests, 'post', post)
+    with pytest.raises(RuntimeError) as error:
+        client.RemoteRoute('two', 'openai', 'chat').complete([])
+    assert len(calls) == 1 and 'private' not in str(error.value)
+
+
+@pytest.mark.parametrize('operation', ['preflight', 'classify', 'plot', '../chat', 'unknown'])
+def test_removed_operations_never_dispatch(operation):
     with pytest.raises(ValueError):
-        llm_service.handle(operation, payload)
+        client.request(operation, {})
+
+
+@pytest.mark.parametrize('operation', ['models', 'budgets'])
+def test_metadata_get_only(monkeypatch, operation):
+    def get(url, **kwargs):
+        assert url == f'https://gateway.invalid/prefix/v1/{operation}'
+        assert kwargs['allow_redirects'] is False
+        return response({operation: []})
+
+    monkeypatch.setattr(requests, 'get', get)
+    assert client.request(operation) == {operation: []}
+    with pytest.raises(ValueError):
+        client.request(operation, {'path': 'file'})
+
+
+@pytest.mark.parametrize('url', ['', 'file:///local', 'https://user:pw@example.org',
+                                 'https://example.org?redirect=x', 'http://example.org#fragment'])
+def test_invalid_service_url_never_dispatches(monkeypatch, url):
+    monkeypatch.setenv('LLM_SERVICE_URL', url)
+    with pytest.raises(RuntimeError, match='Invalid LLM_SERVICE_URL'):
+        client.request('tasks')

@@ -77,7 +77,7 @@ def test_retry_after_is_shared_before_paid_request(tmp_path, monkeypatch):
         return type("Response", (io.BytesIO,), {"status": 200})(
             b'{"choices":[{"message":{"content":"ok"}}]}')
 
-    monkeypatch.setattr(chat.urllib.request, "urlopen", send)
+    monkeypatch.setattr(chat._opener, "open", send)
     lines = []
     with budget_database(db):
         session = chat.ChatSession(settings)
@@ -137,3 +137,46 @@ def test_fallback_requires_distinct_model_and_own_credentials():
     assert chat.fallback_settings(settings, env).api_key == "paid-key"
     env["LLM_CHAT_PAID_MODEL"] = settings.model
     assert chat.fallback_settings(settings, env) is None
+
+
+def test_chat_key_failover_and_shared_cooldown(monkeypatch, tmp_path):
+    calls = []
+    settings = chat.Settings(model='test', base_url='https://test.invalid',
+                             credentials=('first-secret', 'second-secret', 'third-secret'),
+                             projects=('a', 'b', 'c'), rpm=1)
+
+    def post(url, payload, headers, timeout):
+        calls.append(headers['Authorization'])
+        if len(calls) == 1:
+            return 403, 'first-secret'
+        if len(calls) == 2:
+            raise chat.RequestError(429, 'second-secret', '45')
+        return 200, '{"choices":[{"message":{"content":"ok"}}]}'
+
+    monkeypatch.setattr(chat, '_http_post', post)
+    with budget_database(tmp_path / 'chat.sqlite'):
+        assert chat._ask(settings, MESSAGES) == 'ok'
+        rows = settings.budget.snapshot()
+    assert calls == [f'Bearer {key}' for key in settings.credentials]
+    assert 'secret' not in repr(settings)
+    assert [row['requests_day'] for row in rows] == [0, 0, 1]
+    assert 40 < rows[1]['cooldown_seconds'] <= 45
+
+
+def test_pooled_timeout_does_not_replay_failed_key(monkeypatch, tmp_path):
+    settings = chat.Settings(model='test', base_url='https://test.invalid',
+                             credentials=('first', 'second'), projects=('a', 'b'))
+    calls = []
+
+    def post(url, payload, headers, timeout):
+        calls.append((headers['Authorization'], timeout))
+        if len(calls) == 1:
+            raise TimeoutError('secret')
+        return 503, 'secret'
+
+    monkeypatch.setattr(chat, '_http_post', post)
+    with budget_database(tmp_path / 'limits.sqlite'), pytest.raises(chat.RequestError) as error:
+        chat._ask(settings, MESSAGES)
+    assert calls == [('Bearer first', settings.timeout), ('Bearer second', settings.slow_timeout)]
+    assert error.value.status == 503
+    assert 'secret' not in repr(vars(error.value))

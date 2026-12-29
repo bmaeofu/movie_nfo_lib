@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import math
 import os
-import re
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cache
+from itertools import islice
 from pathlib import Path
-from typing import Any, Callable, Generic, Mapping, Sequence, TypeVar
+from typing import Any, Callable, Generic, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 from . import llm_chat as chat
+from . import llm_client
 from .llm_budget import BudgetPool
 from .llm_chat import Settings, RequestError
 from .llm_provider import DECISION_PROTOCOLS, load_configured_endpoints
@@ -65,21 +65,9 @@ def _decision_endpoints() -> tuple[list[Any], list[str]]:
     return [ep for ep in endpoints or () if ep.api in DECISION_PROTOCOLS], errors
 
 
-def _preflight(task, endpoints, settings: Settings, paid: Settings | None,
-                     use_paid: bool, log: Callable[[str], None]) -> None:
-    """Report configured routing without spending a request on cached items."""
-    chain = [f"decision {getattr(ep, 'role', i)}: {ep.model} ({ep.api})"
-             for i, ep in enumerate(endpoints, 1)]
-    chain.append(f"chat: {settings.model} ({settings.api})" if settings.enabled() else "chat: disabled")
-    if not use_paid or not settings.enabled():
-        chain.append("paid: disabled")
-    elif paid is not None:
-        chain.append(f"paid: {paid.model} ({paid.api})")
-    else:
-        paid = Settings.for_paid()
-        reason = chat._paid_skip_reason(settings, paid)
-        chain.append(f"paid: disabled ({reason})" if reason else f"paid: {paid.model} ({paid.api})")
-    log(f"LLM {task.name} PREFLIGHT: configured order (no network probe): " + " -> ".join(chain))
+def fixed_chat(catalog: llm_client.Catalog) -> llm_client.RemoteRoute | None:
+    return next((route for route in catalog.tasks.get("chat", ())
+                 if not route.typed and route.model != "auto"), None)
 
 
 def _decision_cache_identity(endpoint: Any) -> str:
@@ -93,8 +81,9 @@ def _decision_request(
     log: Callable[[str], None],
     *,
     can_fail_over: bool,
-) -> dict[int, tuple[str, str]]:
-    if can_fail_over and not endpoint.available():
+    remote: bool,
+) -> Assignments:
+    if not remote and can_fail_over and not endpoint.available():
         raise RuntimeError("HTTP 429 cooldown active for all keys")
     input_text = "\n".join(
         f"{index}. {task.decision_text(item)}"
@@ -104,326 +93,310 @@ def _decision_request(
     answers = endpoint.decisions_batch(
         input_text,
         questions,
-        wait=True,
+        wait=not remote,
         # When another model can answer, try each project but don't wait out
         # a provider cooldown. Local RPM/TPM pacing still applies.
-        attempts=1 if can_fail_over else DECISION_ATTEMPTS,
+        attempts=1 if remote or can_fail_over else DECISION_ATTEMPTS,
         log=log,
     )
     return task.parse_decisions(answers, len(chunk), task.confidence_threshold)
 
 
-def _classify_decisions(
-    items: Sequence[tuple[str, ...]],
-    task: ClassificationTask[Result],
-    log: Callable[[str], None],
-    endpoints: Sequence[Any],
-    cache_name: str,
-    settings: Settings,
-    on_unresolved: Callable[[list[tuple[str, ...]]], None],
-) -> dict[str, Result]:
-    verdicts: dict[str, Result] = {}
-    offered = task.choices
-    cache_ids = [_decision_cache_identity(endpoint) for endpoint in endpoints]
-    caches = {identity: task.load_cache(identity, cache_name) for identity in dict.fromkeys(cache_ids)}
-    pending: list[tuple[str, ...]] = []
+@dataclass
+class _Response:
+    assignments: Assignments
+    logs: list[str]
+    elapsed: float
+    error: Exception | None = None
+    quota: bool = False
+
+
+def _width(route, remote: bool) -> int:
+    projects = route.parallelism if remote else getattr(getattr(route, "budget", None), "parallelism", 1)
+    return min(projects, 8)
+
+
+def _batches(items: Iterable[Item], size: int) -> Iterator[list[Item]]:
+    source = iter(items)
+    while chunk := list(islice(source, size)):
+        yield chunk
+
+
+def _ordered(chunks, request, width: int, overlap: bool = False):
+    """Run bounded windows. Only the consuming thread commits responses.
+
+    A downstream independent stage may start its first batch before pulling
+    the next upstream batch, even when both stages have just one project.
+    """
+    if width == 1 and not overlap:
+        for chunk in chunks:
+            yield chunk, request(chunk)
+        return
+    with ThreadPoolExecutor(max_workers=width) as pool:
+        if not overlap:
+            # Finish the whole window before advancing another stage which
+            # might consume the same quota, including while pulling input.
+            source = iter(chunks)
+            while window := list(islice(source, width)):
+                responses = list(pool.map(request, window))
+                yield from zip(window, responses)
+            return
+        pending = []
+        for chunk in chunks:
+            if len(pending) == width:
+                batch, future = pending.pop(0)
+                yield batch, future.result()
+            pending.append((chunk, pool.submit(request, chunk)))
+        for batch, future in pending:
+            yield batch, future.result()
+
+
+def _classify_decisions(items, task, log, endpoints, verdicts, size, independent,
+                        has_chat, remote, stale, stats):
+    identities = [_decision_cache_identity(ep) for ep in endpoints]
+    caches = {key: task.load_cache(key, task.cache_name) for key in dict.fromkeys(identities)}
+    pending = []
     for item in items:
         key = task.key(item[0])
-        cached = None
         for cache in caches.values():
-            candidate = cache.get(key)
-            if candidate is not None and task.category(candidate) in offered:
-                cached = candidate
+            if key in cache and task.category(cache[key]) in task.choices:
+                verdicts[key] = cache[key]
                 break
-        if cached is not None:
-            verdicts[key] = cached
         else:
-            pending.append(tuple(item))
-    if verdicts:
-        log(f"LLM {task.name} CACHE: {len(verdicts)} verdict(s) reused "
-            f"({', '.join(cache_ids)})")
+            pending.append(item)
+    prefix = f"LLM {task.name}"
+    hits = len(items) - len(pending)
+    if hits:
+        log(f"{prefix} CACHE: {hits} verdict(s) reused ({', '.join(identities)})")
     if not pending:
-        log(f"LLM {task.name} ROUTE: all items resolved by decision cache; no model request")
-        return verdicts
+        log(f"{prefix} ROUTE: all items resolved by decision cache; no model request")
+        return
 
-    log(f"LLM {task.name} ROUTE: model={endpoints[0].model} items={len(pending)} "
+    size = min(size, max(1, DECISION_MAX_QUESTIONS // len(task.choices)))
+    count = math.ceil(len(pending) / size)
+    log(f"{prefix} ROUTE: model={endpoints[0].model} items={len(pending)} "
         f"reason=first configured decision model, cache miss; threshold={task.confidence_threshold:g}")
-    max_chunk = max(1, DECISION_MAX_QUESTIONS // max(1, len(offered)))
-    requested_chunk = int(getattr(settings, "chunk_size", 20) or 20)
-    chunk_size = max(1, min(requested_chunk, max_chunk))
-    primary_count = math.ceil(len(pending) / chunk_size)
-    parallel = len(endpoints) > 1 and os.getenv("LLM_DECISION_INDEPENDENT_QUOTAS", "").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
-    models = ", ".join(endpoint.model for endpoint in endpoints)
-    protocols = ",".join(dict.fromkeys(endpoint.api for endpoint in endpoints))
-    log(f"LLM {task.name} REQUEST: items={len(pending)} chunks={primary_count} "
-        f"chunk_size={chunk_size} model={models} api={protocols} parallel={parallel} choices={offered}")
-    unknown = rejected = failed_chunks = 0
-    # Only network/budget waits overlap. Serialize log output and cache writes:
-    # both models share one cache file and each update reads then replaces it.
-    lock = threading.Lock()
+    log(f"{prefix} REQUEST: items={len(pending)} chunks={count} chunk_size={size} "
+        f"model={', '.join(ep.model for ep in endpoints)} parallel={independent}")
+    failed = unknown = rejected = fallbacks = 0
 
-    def classify(endpoint_index: int, chunk: list[tuple[str, ...]], label: str) -> list[tuple[str, ...]]:
-        nonlocal unknown, rejected, failed_chunks
-        endpoint = endpoints[endpoint_index]
-        cache_id = cache_ids[endpoint_index]
+    def stage(index, source):
+        nonlocal failed, unknown, rejected, fallbacks
+        endpoint = endpoints[index]
+        cache_id = identities[index]
+        cache = caches[cache_id]
 
-        def emit(message: str) -> None:
-            with lock:
-                log(f"LLM {task.name} BUDGET: {label} model={endpoint.model} {message}")
+        def request(chunk):
+            messages = []
+            start = time.perf_counter()
+            try:
+                assignments = _decision_request(
+                    endpoint, chunk, task, messages.append,
+                    can_fail_over=index + 1 < len(endpoints) or has_chat, remote=remote,
+                )
+                return _Response(assignments, messages, time.perf_counter() - start)
+            except Exception as exc:
+                return _Response({}, messages, time.perf_counter() - start, exc)
 
-        started = time.perf_counter()
-        try:
-            assignments = _decision_request(
-                endpoint, chunk, task, emit,
-                can_fail_over=endpoint_index + 1 < len(endpoints) or settings.enabled(),
-            )
-        except Exception as exc:
-            with lock:
-                failed_chunks += 1
-                log(f"LLM {task.name} DECISION ERROR: {label} model={endpoint.model} {exc}")
-            return chunk
-        elapsed = time.perf_counter() - started
-        unresolved = []
-        chunk_unknown = chunk_rejected = 0
-        with lock:
-            for index, (category, reason) in assignments.items():
-                item = chunk[index - 1]
+        width = min(count, _width(endpoint, remote))
+        results = _ordered(_batches(source, size), request, width, independent and index > 0)
+        for number, (chunk, response) in enumerate(results, 1):
+            label = f"chunk={number}/{count}"
+            if index:
+                fallbacks += 1
+                label = f"fallback_chunk={fallbacks}"
+                log(f"{prefix} ROUTE: {label} model={endpoint.model} items={len(chunk)} "
+                    f"reason=unresolved by {endpoints[index - 1].model} (see UNKNOWN, REJECTED or ERROR)")
+            for message in response.logs:
+                log(f"{prefix} BUDGET: {label} model={endpoint.model} {message}")
+            if response.error is not None:
+                failed += 1
+                error = response.error
+                log(f"{prefix} DECISION ERROR: {label} model={endpoint.model} {type(error).__name__}")
+                if isinstance(error, llm_client.ServiceError) and error.status_code == 404:
+                    stale.setdefault(index, []).extend(chunk)
+                elif isinstance(error, llm_client.ServiceError) and error.status_code == 422:
+                    stats["failed_chunks"] += 1
+                    stats["aborted"] = 1
+                    return
+                else:
+                    yield from chunk
+                continue
+            unresolved = []
+            low = invalid = 0
+            for i, item in enumerate(chunk, 1):
+                category, reason = response.assignments.get(i, (task.unknown, "missing answer"))
                 stem = task.display_name(item[0])
                 if category == task.unknown:
-                    chunk_unknown += 1
+                    low += 1
                     unresolved.append(item)
-                    log(f"LLM {task.name} UNKNOWN: {stem} — {reason} ({endpoint.model})")
-                elif category not in offered:
-                    chunk_rejected += 1
+                    log(f"{prefix} UNKNOWN: {stem} — {reason} ({endpoint.model})")
+                elif category not in task.choices:
+                    invalid += 1
                     unresolved.append(item)
-                    log(f"LLM {task.name} REJECTED: {stem} -> {category!r} is not an offered category")
+                    log(f"{prefix} REJECTED: {stem} -> {category!r} is not an offered category")
                 else:
                     key = task.key(item[0])
-                    verdict = task.make_result(category, reason)
-                    verdicts[key] = verdict
-                    caches[cache_id][key] = verdict
-                    log(f"LLM {task.name}: {stem} -> {category + (' — ' + reason if reason else '')} ({endpoint.model})")
+                    verdicts[key] = cache[key] = task.make_result(category, reason)
+                    log(f"{prefix}: {stem} -> {category + (' — ' + reason if reason else '')} ({endpoint.model})")
             if len(unresolved) < len(chunk):
-                task.store_cache(cache_id, caches[cache_id], cache_name)
-            unknown += chunk_unknown
-            rejected += chunk_rejected
-            log(f"LLM {task.name} RESPONSE: {label} {elapsed:.2f}s answers={len(assignments)} "
-                f"unknown={chunk_unknown} rejected={chunk_rejected} model={endpoint.model}")
-        return unresolved
+                task.store_cache(cache_id, cache, task.cache_name)
+            unknown += low
+            rejected += invalid
+            log(f"{prefix} RESPONSE: {label} {response.elapsed:.2f}s answers={len(response.assignments)} "
+                f"unknown={low} rejected={invalid} model={endpoint.model}")
+            yield from unresolved
 
-    fallback_count = 0
-    backlog: list[tuple[str, ...]] = []
-    with ThreadPoolExecutor(max_workers=1) if parallel else nullcontext() as worker:
-        # At most one fallback in flight. Consume it on the scanning thread
-        # before starting another, so chat and Decisions never race cache writes.
-        previous = None
-        for number, start in enumerate(range(0, len(pending), chunk_size), 1):
-            chunk = pending[start:start + chunk_size]
-            unresolved = classify(0, chunk, f"chunk={number}/{primary_count}")
-            if len(endpoints) < 2:
-                on_unresolved(unresolved)
-                continue
-            if previous is not None and previous.done():
-                on_unresolved(previous.result())
-                previous = None
-            backlog.extend(unresolved)
-            while len(backlog) >= chunk_size or (backlog and number == primary_count):
-                batch, backlog = backlog[:chunk_size], backlog[chunk_size:]
-                fallback_count += 1
-                label = f"fallback_chunk={fallback_count}"
-                with lock:
-                    log(f"LLM {task.name} ROUTE: {label} model={endpoints[1].model} items={len(batch)} "
-                        f"reason=unresolved by {endpoints[0].model} (see UNKNOWN, REJECTED or ERROR)")
-                if worker is None:
-                    on_unresolved(classify(1, batch, label))
-                else:
-                    if previous is not None:
-                        on_unresolved(previous.result())
-                    previous = worker.submit(classify, 1, batch, label)
-        if previous is not None:
-            on_unresolved(previous.result())
-    log(f"LLM {task.name} SUMMARY: chunks={primary_count} fallback_chunks={fallback_count} "
-        f"failed_chunks={failed_chunks} verdicts={len(verdicts)} unknown={unknown} rejected={rejected}")
-    return verdicts
+    source = pending
+    for index in range(len(endpoints)):
+        source = stage(index, source)
+    yield from source
+    log(f"{prefix} SUMMARY: chunks={count} fallback_chunks={fallbacks} failed_chunks={failed} "
+        f"verdicts={len(verdicts)} unknown={unknown} rejected={rejected}")
 
 
-@dataclass
-class _ChatSession:
-    """One chat model's state across successive Decisions fallback batches."""
+def _classify_chat(items, task, log, route, verdicts, size, remote, stale, stats,
+                   paid=None, refresh=None, reason=""):
+    prefix = f"LLM {task.name}"
+    cache = task.load_cache(route.model, task.cache_name)
 
-    cache: dict[str, Result]
-    last_request: float = 0.0
-    exhausted: bool = False
+    def misses():
+        hits = 0
+        for number, item in enumerate(items):
+            if not number and reason:
+                log(f"{prefix} ROUTE: chat model={route.model} reason={reason}; checking cache first")
+            key = task.key(item[0])
+            if key in cache and task.category(cache[key]) in task.choices:
+                verdicts[key] = cache[key]
+                hits += 1
+            else:
+                yield item
+        if hits:
+            log(f"{prefix} CACHE: {hits} verdict(s) reused ({route.model})")
 
+    width = _width(route, remote)
+    pooled = remote or bool(route.projects)
+    interval = 0 if pooled or width > 1 else chat._request_interval(route)
+    last_request = 0.0
+    exhausted = False
 
-def _classify_chat(
-    items: Sequence[Item],
-    task: ClassificationTask[Result],
-    log: Callable[[str], None],
-    *,
-    settings: Settings,
-    cache_name: str,
-    stats: dict[str, int],
-    fallback: Settings | None,
-    use_paid_fallback: bool,
-    sessions: dict[str, _ChatSession],
-) -> dict[str, Result]:
-    offered = task.choices
-
-    if cache_name not in sessions:
-        sessions[cache_name] = _ChatSession(task.load_cache(settings.model, cache_name))
-    session = sessions[cache_name]
-    cache = session.cache
-    verdicts: dict[str, Result] = {}
-    pending: list[tuple[str, ...]] = []
-    for item in items:
-        key = task.key(item[0])
-        cached = cache.get(key)
-        if cached is not None and task.category(cached) in offered:
-            verdicts[key] = cached
-        else:
-            pending.append(tuple(item))
-    if verdicts:
-        log(f"LLM {task.name} CACHE: {len(verdicts)} verdict(s) reused ({settings.model})")
-    if not pending:
-        log(f"LLM {task.name} ROUTE: model={settings.model} all items resolved by chat cache; no chat request")
-        return verdicts
-
-    chunks = [
-        pending[i:i + settings.chunk_size]
-        for i in range(0, len(pending), settings.chunk_size)
-    ]
-    interval = chat._request_interval(settings)
-    action = "SKIP (quota exhausted)" if session.exhausted else "REQUEST"
-    log(f"LLM {task.name} {action}: items={len(pending)} chunks={len(chunks)} "
-        f"chunk_size={settings.chunk_size} rpm={settings.rpm} model={settings.model} "
-        f"api={settings.api} choices={offered}")
-    unknown = 0
-    rejected = 0
-    failed_chunks = 0
-    for number, chunk in enumerate(chunks, start=1):
+    def request(chunk):
+        nonlocal last_request
         started = time.perf_counter()
-        assignments: dict[int, tuple[str, str]] = {}
-        for attempt in (() if session.exhausted else (1, 2)):
-            session.last_request = chat._pace(interval, session.last_request)
+        messages = []
+        if exhausted and not remote:
+            return _Response({}, messages, 0, quota=True)
+        for attempt in (1, 2):
             try:
-                answer = chat._ask(settings, task.messages(chunk))
-                if len(answer) > settings.result_chars:
-                    # Never cut the JSON in the middle: at chunk_size=40 a
-                    # normal answer is ~5-6k characters and slicing at 4000
-                    # cost the whole chunk (measured: char 3998, 40 items
-                    # dropped). The threshold is informational now.
-                    log(f"LLM {task.name} LONG ANSWER: {len(answer)} chars > "
-                        f"{settings.result_chars} (parsed in full)")
-                assignments = task.parse_chat(answer, len(chunk))
-                break
-            except RequestError as exc:
-                if exc.status == 429 and any(
-                    hint in exc.detail.lower() for hint in chat.QUOTA_HINTS
-                ):
-                    session.exhausted = True
-                    metric = re.search(
-                        r"quota exceeded for metric\s+([^,\n]+)", exc.detail, re.I
-                    )
-                    limit = re.search(r"limit[:=]\s*([0-9]+)", exc.detail, re.I)
-                    log(f"LLM {task.name} QUOTA: metric={metric.group(1).strip() if metric else '?'} "
-                        f"limit={limit.group(1) if limit else '?'} "
-                        f"model={settings.model}")
-                    break
-                if exc.status in chat.TRANSIENT_STATUS and attempt == 1:
-                    log(f"LLM {task.name} RETRY: chunk={number}/{len(chunks)} model={settings.model} "
-                        f"{exc} — transient error, retrying same model")
-                    # a rate limit needs at least one full interval, not just 2s
-                    time.sleep(max(chat.RETRY_DELAY_SECONDS, interval))
-                    continue
-                assignments = {}
-                failed_chunks += 1
-                if stats is not None:
-                    stats["failed_chunks"] += 1
-                log(f"LLM {task.name} ERROR: chunk={number}/{len(chunks)} model={settings.model} "
-                    f"{exc} — {len(chunk)} unresolved recording(s)")
-                break
-            except Exception as exc:  # noqa: BLE001 - the queue is the safe fallback
-                assignments = {}
-                failed_chunks += 1
-                if stats is not None:
-                    stats["failed_chunks"] += 1
-                log(f"LLM {task.name} ERROR: chunk={number}/{len(chunks)} model={settings.model} "
-                    f"{type(exc).__name__} — {len(chunk)} unresolved recording(s)")
-                break
-        elapsed = time.perf_counter() - started
-        if session.exhausted:
-            remaining = len(chunks) - number + 1
-            if stats is not None:
-                stats["aborted"] = 1
-                stats["failed_chunks"] += remaining
-            log(f"LLM {task.name} ABORT: quota exhausted at chunk={number}/{len(chunks)} — "
-                f"{remaining} chunk(s) skipped, {len(verdicts)} verdict(s) cached, "
-                "re-run later to continue")
-            failed_chunks += remaining
-            break
+                if remote:
+                    result = route.complete(task.messages(chunk))
+                    text = result["choices"][0]["message"]["content"]
+                    if not isinstance(text, str):
+                        raise ValueError("Invalid chat content")
+                else:
+                    if interval:
+                        last_request = chat._pace(interval, last_request)
+                    text = chat._ask(route, task.messages(chunk))
+                    if len(text) > route.result_chars:
+                        messages.append(f"{prefix} LONG ANSWER: {len(text)} chars > "
+                                        f"{route.result_chars} (parsed in full)")
+                return _Response(task.parse_chat(text, len(chunk)), messages, time.perf_counter() - started)
+            except Exception as exc:
+                quota = isinstance(exc, llm_client.ServiceError) and exc.status_code == 429
+                if isinstance(exc, RequestError):
+                    quota = exc.status == 429 and (pooled or exc.detail == "quota")
+                    if not pooled and not quota and exc.status in chat.TRANSIENT_STATUS and attempt == 1:
+                        messages.append(f"{prefix} RETRY: model={route.model} HTTP {exc.status} "
+                                        "— transient error, retrying same model")
+                        time.sleep(max(chat.RETRY_DELAY_SECONDS, interval))
+                        continue
+                return _Response({}, messages, time.perf_counter() - started, exc, quota)
 
-        chunk_unknown = 0
-        chunk_rejected = 0
-        for index, (category, reason) in assignments.items():
+    quota_items = []
+    failed = count = unknown = rejected = 0
+    batches = _batches(misses(), size)
+    # A materialized input has a known number of misses; streamed Decisions
+    # fallback must dispatch full batches without waiting for later Decisions.
+    if isinstance(items, Sequence):
+        batches = list(batches)
+        if not batches:
+            log(f"{prefix} ROUTE: model={route.model} all items resolved by chat cache; no chat request")
+            return
+        width = min(width, len(batches))
+    for chunk, response in _ordered(batches, request, width):
+        count += 1
+        label = f"chunk={count}/{len(batches)}" if isinstance(batches, list) else f"chunk={count}"
+        if count == 1:
+            log(f"{prefix} REQUEST: chunk_size={size} model={route.model} api={route.api} choices={task.choices}")
+        for message in response.logs:
+            log(message)
+        if response.quota:
+            if not exhausted:
+                log(f"{prefix} ABORT: quota exhausted at {label} model={route.model}")
+            exhausted = True
+            failed += 1
+            quota_items.extend(chunk)
+            continue
+        if response.error is not None:
+            error = response.error
+            if isinstance(error, llm_client.ServiceError) and error.status_code == 404:
+                stale.extend(chunk)
+                continue
+            failed += 1
+            log(f"{prefix} ERROR: {label} model={route.model} {type(error).__name__} "
+                f"— {len(chunk)} unresolved recording(s)")
+            if isinstance(error, llm_client.ServiceError) and error.status_code == 422:
+                stats["aborted"] = 1
+                break
+            continue
+        low = invalid = 0
+        for index, (category, reason) in sorted(response.assignments.items()):
             identifier = chunk[index - 1][0]
             stem = task.display_name(identifier)
             key = task.key(identifier)
             if category == task.unknown:
-                unknown += 1
-                chunk_unknown += 1
-                verdicts[key] = task.make_result(task.unknown, reason)  # never cached
-                log(f"LLM {task.name} UNKNOWN: {stem}"
-                    + (f" — {reason}" if reason else "")
-                    + " (stays in the queue)")
-                continue
-            if category not in offered:
-                rejected += 1
-                chunk_rejected += 1
-                log(f"LLM {task.name} REJECTED: {stem} -> {category!r} is not an offered category")
-                continue
-            verdicts[key] = task.make_result(category, reason)
-            cache[key] = verdicts[key]
-            log(f"LLM {task.name}: {stem} -> {category + (' — ' + reason if reason else '')} ({settings.model})")
-        # Persist per chunk: a later failing chunk must not lose these verdicts.
-        task.store_cache(settings.model, cache, cache_name)
-        log(f"LLM {task.name} RESPONSE: chunk={number}/{len(chunks)} {elapsed:.2f}s "
-            f"answers={len(assignments)} unknown={chunk_unknown} "
-            f"rejected={chunk_rejected} model={settings.model}")
-
-    log(f"LLM {task.name} SUMMARY: chunks={len(chunks)} failed_chunks={failed_chunks} "
-        f"verdicts={len(verdicts)} unknown={unknown} rejected={rejected}")
-
-    if use_paid_fallback and (failed_chunks or stats.get("aborted")):
-        paid = fallback or chat.fallback_settings(settings)
-        remaining = [
-            item for item in items
-            if task.key(item[0]) not in verdicts
-        ]
-        if paid is not None and remaining:
-            log(f"LLM {task.name} FALLBACK: {settings.model} -> {paid.model} after chat failure or quota stop — "
-                f"{len(remaining)} remaining item(s), cache "
-                f"{task.paid_cache_name}")
-            paid_stats: dict[str, int] = {}
-            more = _classify_chat(
-                remaining, task, log, settings=paid,
-                cache_name=task.paid_cache_name, stats=paid_stats,
-                fallback=None, use_paid_fallback=False, sessions=sessions,
-            )
-            verdicts.update(more)
-            if stats is not None:
-                stats["fallback_failed_chunks"] = paid_stats.get("failed_chunks", 0)
-                stats["fallback_aborted"] = paid_stats.get("aborted", 0)
-                if all(task.key(item[0]) in verdicts for item in remaining):
-                    # The paid model finished the work; a caller must not treat
-                    # this as a failed run.
-                    stats["aborted"] = 0
-                    stats["failed_chunks"] = 0
-                    log(f"LLM {task.name} FALLBACK COMPLETE: {len(more)} verdict(s) "
-                        f"recovered by {paid.model}")
-    return verdicts
+                low += 1
+                verdicts[key] = task.make_result(task.unknown, reason)
+                log(f"{prefix} UNKNOWN: {stem}" + (f" — {reason}" if reason else "") + " (stays in the queue)")
+            elif category not in task.choices:
+                invalid += 1
+                log(f"{prefix} REJECTED: {stem} -> {category!r} is not an offered category")
+            else:
+                verdicts[key] = cache[key] = task.make_result(category, reason)
+                log(f"{prefix}: {stem} -> {category + (' — ' + reason if reason else '')} ({route.model})")
+        unknown += low
+        rejected += invalid
+        task.store_cache(route.model, cache, task.cache_name)
+        log(f"{prefix} RESPONSE: {label} {response.elapsed:.2f}s answers={len(response.assignments)} "
+            f"unknown={low} rejected={invalid} model={route.model}")
+    log(f"{prefix} SUMMARY: chunks={count} failed_chunks={failed} verdicts={len(verdicts)} "
+        f"unknown={unknown} rejected={rejected}")
+    stats["failed_chunks"] += failed
+    if exhausted and not stats["aborted"]:
+        stats["aborted"] = 1
+        if paid is not None:
+            log(f"{prefix} FALLBACK: {route.model} -> {paid.model} after quota stop — "
+                f"{len(quota_items)} remaining item(s), cache {task.paid_cache_name}")
+            paid_stats = {"failed_chunks": 0, "aborted": 0}
+            paid_task = replace(task, cache_name=task.paid_cache_name)
+            paid_stale = []
+            _classify_chat(quota_items, paid_task, log, paid, verdicts,
+                           size if remote else paid.chunk_size, remote, paid_stale, paid_stats)
+            if paid_stale:
+                fresh = refresh() if refresh else None
+                if fresh and fresh.paid and fresh.paid.id != paid.id:
+                    paid = fresh.paid
+                    retry = []
+                    _classify_chat(paid_stale, paid_task, log, paid, verdicts, size, remote, retry, paid_stats)
+                    paid_stale = retry
+                if paid_stale:
+                    paid_stats["failed_chunks"] += math.ceil(len(paid_stale) / size)
+                    paid_stats["aborted"] = 1
+            stats.update(fallback_failed_chunks=paid_stats["failed_chunks"], fallback_aborted=paid_stats["aborted"])
+            if all(task.key(item[0]) in verdicts for item in quota_items):
+                stats["failed_chunks"] -= math.ceil(len(quota_items) / size)
+                stats["aborted"] = 0
+                log(f"{prefix} FALLBACK COMPLETE: {len(quota_items)} verdict(s) recovered by {paid.model}")
 
 
 def classify(
@@ -435,72 +408,111 @@ def classify(
     stats: dict[str, int] | None = None,
     fallback: Settings | None = None,
     use_paid_fallback: bool = True,
+    remote_catalog: llm_client.Catalog | None = None,
 ) -> dict[str, Result]:
-    """Route unresolved items through configured Decisions, chat, then paid chat."""
+    """Route each distinct recording once per stage, preserving input order."""
     if not items or not task.choices:
         return {}
-    settings = settings or Settings.from_env()
-    if stats is not None:
-        stats["failed_chunks"] = 0
-        stats["aborted"] = 0
-    cache_name = task.cache_name
+    stats = stats if stats is not None else {}
+    stats.update(failed_chunks=0, aborted=0)
+    unique = {}
+    for item in items:
+        unique.setdefault(task.key(item[0]), item)
+    verdicts = {}
 
-    endpoints, decision_errors = _decision_endpoints()
-    for error in decision_errors:
-        log(f"LLM {task.name} DECISION CONFIG ERROR: {error}")
-    _preflight(task, endpoints, settings, fallback, use_paid_fallback, log)
-    verdicts: dict[str, Result] = {}
-    sessions: dict[str, _ChatSession] = {}
+    @cache
+    def refresh():
+        try:
+            return llm_client.discover()
+        except (RuntimeError, ValueError):
+            return None
 
-    def route_chat(remaining: Sequence[tuple[str, ...]]) -> None:
-        if not remaining:
+    _route(list(unique.values()), task, log, settings, fallback, use_paid_fallback,
+           remote_catalog, stats, verdicts, refresh=refresh if remote_catalog else None)
+    return {key: verdicts[key] for key in unique if key in verdicts}
+
+
+def _route(items, task, log, settings, fallback, use_paid, catalog, stats, verdicts, *, refresh):
+    prefix = f"LLM {task.name}"
+    remote = catalog is not None
+    errors = []
+    skip = ""
+    if remote:
+        endpoints = [route for route in catalog.tasks.get("decision", ()) if route.typed]
+        settings = fixed_chat(catalog)
+        fallback = catalog.paid
+        independent = catalog.independent_quotas
+        size = 20
+        if not endpoints and not settings:
+            stats["failed_chunks"] += 1
+            stats["aborted"] = 1
+            log(f"{prefix} ERROR: no classification model configured")
             return
-        if endpoints:
-            reason = "unresolved after all usable decision models"
-        elif decision_errors:
-            reason = "decision configuration error"
-        else:
-            reason = "no typed decision endpoint configured"
+    else:
+        endpoints, errors = _decision_endpoints()
+        for error in errors:
+            log(f"{prefix} DECISION CONFIG ERROR: {error}")
+        settings = settings or Settings.from_env()
+        size = max(1, settings.chunk_size)
         if not settings.enabled():
-            log(f"LLM {task.name} ROUTE: {reason}; chat disabled, items={len(remaining)} unresolved")
-            return
-        log(f"LLM {task.name} ROUTE: chat model={settings.model} items={len(remaining)} reason={reason}; "
-            "checking cache first")
-        batch_stats = {"failed_chunks": 0, "aborted": 0}
-        verdicts.update(_classify_chat(
-            remaining, task, log, settings=settings,
-            cache_name=cache_name, stats=batch_stats, fallback=fallback,
-            use_paid_fallback=use_paid_fallback, sessions=sessions,
-        ))
-        if stats is not None:
-            for key, count in batch_stats.items():
-                if key.endswith("aborted"):
-                    stats[key] = max(stats.get(key, 0), count)
-                else:
-                    stats[key] = stats.get(key, 0) + count
+            settings = None
+        elif use_paid and fallback is None:
+            fallback = Settings.for_paid()
+            skip = chat._paid_skip_reason(settings, fallback)
+            if skip:
+                fallback = None
+        independent = os.getenv("LLM_DECISION_INDEPENDENT_QUOTAS", "").strip().lower() in {
+            "1", "true", "yes", "on",
+        }
+    if not use_paid or not settings:
+        fallback = None
+    chain = [f"decision {getattr(ep, 'role', i)}: {ep.model} ({ep.api})"
+             for i, ep in enumerate(endpoints, 1)]
+    chain.append(f"chat: {settings.model} ({settings.api})" if settings else "chat: disabled")
+    chain.append(f"paid: {fallback.model} ({fallback.api})" if fallback else
+                 "paid: disabled" + (f" ({skip})" if skip else ""))
+    log(f"{prefix} PREFLIGHT: configured order (no network probe): " + " -> ".join(chain))
 
-    if not endpoints:
-        route_chat(items)
-        return verdicts
+    stale = {}
+    remaining = items
+    if endpoints:
+        remaining = _classify_decisions(items, task, log, endpoints, verdicts, size,
+                                        independent, settings is not None, remote, stale, stats)
+    chat_stale = []
+    if settings:
+        reason = ("unresolved after all usable decision models" if endpoints else
+                  "decision configuration error" if errors else "no typed decision endpoint configured")
+        _classify_chat(remaining, task, log, settings, verdicts, size, remote, chat_stale,
+                       stats, fallback, refresh, reason)
+    else:
+        unresolved = sum(1 for _ in remaining)
+        if unresolved:
+            log(f"{prefix} ROUTE: chat disabled, items={unresolved} unresolved")
 
-    # Keep small unresolved subsets pooled, but process full chat batches now,
-    # without turning a temporary endpoint failure into a run-wide switch.
-    pending_chat: list[tuple[str, ...]] = []
-    chat_size = max(1, settings.chunk_size)
-
-    def enqueue(batch: list[tuple[str, ...]]) -> None:
-        pending_chat.extend(batch)
-        if len(pending_chat) >= chat_size:
-            route_chat(pending_chat[:chat_size])
-            del pending_chat[:chat_size]
-
-    decisions = _classify_decisions(
-        items, task, log, endpoints, cache_name, settings, enqueue,
-    )
-    route_chat(pending_chat)
-    verdicts.update(decisions)
-    return verdicts
-
+    if stats["aborted"] or (not stale and not chat_stale):
+        return
+    fresh = refresh() if refresh else None
+    if fresh is None:
+        stats["failed_chunks"] += 1
+        stats["aborted"] = 1
+        log(f"{prefix} ERROR: stale classification route")
+        return
+    # Only explicit 404s can be retried. Never replay a previous attempt
+    # (including a timeout) or send chat misses back through Decisions.
+    if chat_stale:
+        stale[len(endpoints)] = chat_stale
+    for index, batch in stale.items():
+        tried = {ep.id for ep in endpoints[:index + 1]}
+        routes = dict(fresh.tasks)
+        if index == len(endpoints):
+            routes["decision"] = ()
+            replacement = fixed_chat(fresh)
+            if replacement and replacement.id == settings.id:
+                routes["chat"] = ()
+        else:
+            routes["decision"] = tuple(ep for ep in routes.get("decision", ()) if ep.id not in tried)
+        _route(batch, task, log, None, None, use_paid, replace(fresh, tasks=routes),
+               stats, verdicts, refresh=None)
 
 
 def _configured(env: Mapping[str, str]):

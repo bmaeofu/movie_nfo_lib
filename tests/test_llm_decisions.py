@@ -87,7 +87,8 @@ def test_protocol_systemone_standalone_rotates_keys_and_counts_usage(
     ))
     calls = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append((url, json, headers, decision_clock["now"]))
         if len(calls) == 1:
             return _response(429, headers={"Retry-After": "60"})
@@ -138,7 +139,8 @@ def test_protocol_batch_translates_criteria_without_mutating_shared_questions(mo
     calls = []
     lines = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append((deepcopy(json), headers))
         return _response(200, {"answers": answers, "usage": {"input_tokens": 11, "output_tokens": 2}})
 
@@ -177,7 +179,8 @@ def test_protocol_mixed_plot_fallback(monkeypatch, systemone_first, failure):
     monkeypatch.setenv("LLM_DECISION_INDEPENDENT_QUOTAS", "1" if failure == "independent" else "0")
     calls = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append((url, json, headers))
         if len(calls) == (1 if failure == "preflight" else 2):
             return _response(503)
@@ -215,7 +218,8 @@ def test_protocol_systemone_explicit_google_header(monkeypatch):
     ))
     calls = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append((url, headers))
         return _response(200, _answer(0.91))
 
@@ -264,7 +268,8 @@ def test_runtime_fallback_sticks_only_by_default(monkeypatch, enabled):
     calls = []
     signals = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append(json["model"])
         return _response(503) if len(calls) == 2 else _response(200, _answer(0.0))
 
@@ -288,7 +293,8 @@ def test_failed_preflight_excludes_primary_even_after_secondary_fails(monkeypatc
     calls = []
     signals = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append(json["model"])
         return _response(200, _answer(0.9)) if len(calls) == 2 else _response(503)
 
@@ -307,7 +313,8 @@ def test_fallback_signal_requires_budget_and_exhausted_primary_projects(monkeypa
     keys = []
     signals = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         keys.append(headers["x-goog-api-key"])
         if json["model"] == primary.model and len(keys) != 2:
             return _response(429)
@@ -329,7 +336,8 @@ def test_fallback_overlaps_only_distinct_primary_and_reuses_result(monkeypatch, 
     notified = Event()
     calls = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append(json["model"])
         if len(calls) == 1:
             return _response(503)
@@ -422,7 +430,8 @@ def test_decisions_preflight_and_request_without_fallback_or_model_prompt(monkey
     _configure(monkeypatch, endpoints)
     calls = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append((url, json, headers, timeout))
         return _response(200, _answer(0.82))
 
@@ -463,7 +472,8 @@ def test_preflight_switches_project_before_plot_call_or_model_fallback(monkeypat
     _configure(monkeypatch, endpoints)
     calls = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append((json["model"], headers["x-goog-api-key"], json["input"]))
         if len(calls) == 1:
             return _response(429, headers={"Retry-After": "60"})
@@ -491,7 +501,8 @@ def test_429_uses_separately_configured_fallback_without_logging_keys(monkeypatc
     _configure(monkeypatch, endpoints)
     calls = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append((url, json["model"], headers["x-goog-api-key"]))
         if len(calls) == 1:
             return _response(429, headers={"Retry-After": "30"})
@@ -530,7 +541,7 @@ def test_local_request_limit_routes_to_fallback(monkeypatch):
     calls = []
     monkeypatch.setattr(
         llm.requests, "post",
-        lambda url, json, headers, timeout: (calls.append(json["model"]) or _response(200, _answer(0.8))),
+        lambda url, json, headers, timeout, allow_redirects: (calls.append(json["model"]) or _response(200, _answer(0.8))),
     )
     llm.run_llm("gemini-decision-2", llm._deep_prompt_for_model, "first")
     llm.run_llm("gemini-decision-2", llm._deep_prompt_for_model, "second")
@@ -610,7 +621,8 @@ def test_decisions_batch_sends_arbitrary_questions_and_returns_answers(monkeypat
     endpoint = load_configured_endpoints(_env())[0]
     captured: dict[str, object] = {}
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         captured.update(url=url, json=json, headers=headers, timeout=timeout)
         return _response(
             200,
@@ -685,7 +697,8 @@ def project_calls(monkeypatch, decision_clock):
     calls = []
     responses = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append((json["model"], headers["x-goog-api-key"], decision_clock["now"]))
         return responses.pop(0) if responses else _response(200, _answer(0.7))
 
@@ -909,7 +922,8 @@ def test_decisions_batch_retries_429_and_waits_for_cooldown(
     calls: list[str] = []
     lines: list[str] = []
 
-    def post(url, json, headers, timeout):
+    def post(url, json, headers, timeout, allow_redirects):
+        assert allow_redirects is False
         calls.append(json["questions"]["1__fits"]["instructions"])
         if len(calls) == 1:
             return _response(429, headers={"Retry-After": "12"})

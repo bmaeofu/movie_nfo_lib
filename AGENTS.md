@@ -81,9 +81,11 @@ generell und gehört ausschließlich hierher.
 
 ## 3. LLM-Client-Architektur (movie_metadata/llm.py)
 
-- Service consumers set only `LLM_SERVICE_URL`. Do not retry failed service
-  requests directly against providers. Service operations accept data only;
-  never read a client-supplied path, execute client callbacks or reveal keys.
+- Service consumers set only `LLM_SERVICE_URL`. The caller builds prompts,
+  performs preflight and evaluates replies using the ordered `/v1/tasks`
+  descriptors and generic Decisions and Chat transports. Never retry directly
+  against providers or send provider settings, cache paths or credentials.
+  The gateway handles key selection and shared endpoint/model/project budgets.
 - Configure `LLM_BUDGET_DB` on the service before startup. Use BudgetPool for
   every inference request, including preflight and retries. Reserve before
   sending, reconcile actual usage, and record 429 cooldowns atomically. Never

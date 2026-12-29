@@ -1,11 +1,14 @@
 """Offline recovery of a typed decision request across independent projects."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
 import requests
 
 from movie_metadata import llm_provider as provider
+from movie_metadata import llm_budget
 
 
 FIRST, SECOND = "first-secret", "second-secret"
@@ -17,7 +20,8 @@ def transport(monkeypatch):
     calls = []
     outcomes = []
 
-    def post(url, *, headers, json, timeout):
+    def post(url, *, headers, json, timeout, allow_redirects):
+        assert not allow_redirects
         key = headers.get("x-goog-api-key") or headers["Authorization"].removeprefix("Bearer ")
         calls.append(key)
         status = outcomes.pop(0)
@@ -88,6 +92,19 @@ def test_unavailable_alternative_keeps_original_error_without_wait_or_retry_log(
     assert not any("neuer Versuch" in line for line in lines)
 
 
+def test_final_standalone_stage_waits_for_available_project(transport, monkeypatch):
+    calls, outcomes = transport
+    now = [0.0]
+    monkeypatch.setattr(llm_budget, 'time', SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0]+delay)))
+    ep = endpoint(rpm=1)
+    outcomes.extend([200, 429, 200])
+    ep.decisions_batch('input', {})
+    now[0] = 50
+    assert ep.decisions_batch('input', {}, wait=True, attempts=4) == ANSWERS
+    assert now[0] == 60 and calls == [FIRST, SECOND, FIRST]
+
+
 def test_unavailable_second_project_does_not_log_a_phantom_429_retry(transport):
     calls, outcomes = transport
     outcomes.extend([200, 429])
@@ -118,3 +135,60 @@ def test_plot_retry_notifies_once_and_releases_failed_reservation(transport):
     assert signals == [0]
     assert ep.decisions_batch("input", {}) == ANSWERS
     assert calls == [FIRST, SECOND, FIRST]
+
+
+def test_pooled_typed_failover(transport, tmp_path):
+    calls, outcomes = transport
+    outcomes.extend([401, 429, 200])
+    keys = (FIRST, SECOND, 'third-secret')
+    ep = provider.ConfiguredEndpoint('systemone', 'https://test.invalid', 'pool',
+                                     credentials=keys, projects=('p', 'q', 'r'))
+    with llm_budget.budget_database(tmp_path / 'limits.sqlite'):
+        assert ep.decisions_batch('x', {}) == ANSWERS
+        rows = ep.budget.snapshot()
+    assert tuple(calls) == keys
+    assert 'secret' not in repr(ep)
+    assert [row['tokens_minute'] for row in rows] == [0, 0, 30]
+    assert 55 < rows[1]['cooldown_seconds'] <= 60
+
+
+@pytest.mark.parametrize('projects', [('a', 'b', 'c'), ('a', 'a', 'a'), ('a',)])
+def test_parallel_typed_headers_match_independent_projects(monkeypatch, tmp_path, projects):
+    keys = (FIRST, SECOND, 'third-secret')[:len(projects)]
+    ep = provider.ConfiguredEndpoint('decisions', 'https://example.test', 'parallel',
+                                     credentials=keys, projects=projects, rpm=1)
+    count = len(set(projects))
+    entered = Barrier(count + 1, timeout=5)
+    release = Event()
+    seen = []
+
+    def post(url, *, headers, **options):
+        seen.append(headers['x-goog-api-key'])
+        entered.wait()
+        assert release.wait(5)
+        return SimpleNamespace(status_code=200, json=lambda: {'answers': ANSWERS})
+
+    monkeypatch.setattr(provider.requests, 'post', post)
+    with llm_budget.budget_database(tmp_path / 'parallel.sqlite'), ThreadPoolExecutor(count) as workers:
+        futures = [workers.submit(ep.decisions_batch, str(i), {}) for i in range(count)]
+        try:
+            entered.wait()
+            assert set(seen) == set(keys[:count])
+            with pytest.raises(llm_budget.QuotaExhausted):
+                ep.decisions_batch('extra', {})
+        finally:
+            release.set()
+        assert all(f.result() == ANSWERS for f in futures)
+
+
+@pytest.mark.parametrize('failure', [429, 503, requests.ConnectionError(FIRST)])
+def test_only_rate_limits_report_quota(transport, failure):
+    calls, outcomes = transport
+    outcomes.extend([failure] * 3)
+    ep = provider.ConfiguredEndpoint('decisions', 'https://example.test', str(type(failure)),
+                                     credentials=(FIRST, SECOND, 'third-secret'))
+    with pytest.raises(RuntimeError) as error:
+        ep.decisions_batch('x', {})
+    assert isinstance(error.value, llm_budget.QuotaExhausted) == (failure == 429)
+    assert calls == list(ep.credentials)
+    assert FIRST not in str(error.value)

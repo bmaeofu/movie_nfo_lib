@@ -8,25 +8,24 @@ When this URL is set, a failed service request never falls back to local
 provider credentials. Keep this internal API on a trusted network: requests
 contain descriptions and classification context, and can incur charges.
 
-The web service calls `movie_metadata.llm_service.handle(operation, payload)`
-in a worker thread. `GET /v1/models` and `GET /v1/budgets` use an empty payload.
-`POST /v1/preflight` checks plot endpoints. `POST /v1/plot` accepts a plot pair;
-only a failed primary can trigger a second request for the fallback lane.
-`POST /v1/classify` accepts data-only classification batches or review messages.
-The client supplies task definitions and thresholds, and owns its files and
-verdict caches. No provider URLs, API keys or cache paths are accepted as options.
+The calling library discovers opaque route IDs via `GET /v1/tasks`. It builds
+preflight probes, model-specific prompts and decision questions and interprets
+`POST /v1/decisions` and `POST /v1/chat/completions` replies. A low plot score
+is a result. Only unresolved genre items advance to another model. Thresholds,
+files and caches stay in the application. The gateway handles credentials,
+technical retries and parameter limits. `GET /v1/models` and `GET /v1/budgets`
+do not start inference. Upgrade clients and gateway together.
 
 Set `LLM_BUDGET_DB=/state/budgets.sqlite` before service startup. Mount a local
 persistent directory there, shared by workers on the same host. A transaction
 reserves requests and estimated tokens before each call. Success reconciles
 reported usage, failure releases the reservation and HTTP 429 records a shared
 cooldown. Abandoned reservations expire with their rolling windows. The ledger
-stores hashed provider/model/key identities, timestamps and counts, not raw
-keys or prompts. The displayed limits are local estimates, not account balances.
-Chat roles also support `LLM_CHAT_TPM`, `LLM_CHAT_RPD` and their `LLM_CHAT_PAID_*`
-counterparts. A missing limit does not impose a new cap.
+stores hashed endpoint/model/project identities, timestamps and counts, not raw
+keys or prompts. Keys in one project share quotas. The displayed limits are
+local estimates, not account balances.
 
-## Standalone mode and service-side configuration
+## Standalone mode
 
 Without a service URL the library can still call providers directly. Without a
 ledger path the standalone counters remain process-local. Keep API keys in the

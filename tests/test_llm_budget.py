@@ -80,7 +80,8 @@ def test_transport_and_chat_share_cooldown_without_secrets_or_locked_io(tmp_path
     chat = BudgetPool(URL, 'model', (KEY,))
     logs = []
 
-    def post(url, *, json, headers, timeout):
+    def post(url, *, json, headers, timeout, allow_redirects):
+        assert not allow_redirects
         with closing(sqlite3.connect(path, timeout=0)) as db:
             db.execute('BEGIN IMMEDIATE')
         if headers['x-goog-api-key'] == KEY:
@@ -201,3 +202,60 @@ with budget_database(sys.argv[1]):
     with budget_database(path):
         pool.acquire(1, wait=False)
     assert [row['requests_minute'] for row in pool.snapshot(path=path)] == [1, 0]
+
+
+def test_project_rotation_and_exclusions_share_in_memory_capacity():
+    pool = BudgetPool(URL, 'in-memory', ('a', 'b', 'c'), projects=('p', 'p', 'p'), rpm=1)
+    first, event = pool.acquire(1, wait=False)
+    assert first == 0
+    with pytest.raises(llm_budget.QuotaExhausted):
+        pool.acquire(1, wait=False)
+    pool.release(event)
+    index, event = pool.acquire(1, wait=False)
+    assert index == 1
+    pool.release(event)
+    index, event = pool.acquire(1, wait=False, exclude=frozenset({0, 2}))
+    assert index == 1
+    pool.record_tokens(event, 9)
+    row, = pool.snapshot()
+    assert row['tokens_minute'] == 9
+    rotated = BudgetPool(URL, 'in-memory', ('d',), projects=('p',), rpm=1)
+    with pytest.raises(llm_budget.QuotaExhausted):
+        rotated.acquire(1, wait=False)
+    pool.rate_limited('60', event=event)
+    assert not rotated.available()
+    with pytest.raises(llm_budget.QuotaExhausted):
+        pool.acquire(1, wait=True, exclude=frozenset(range(3)))
+
+
+def test_project_cutover_preserves_denied_legacy_usage_and_maximum_cooldown(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm_budget.time, 'time', lambda: 100000.)
+    path = tmp_path / 'ledger.sqlite'
+    with budget_database(path):
+        old = BudgetPool(URL, 'model', ('a', 'b'))
+        old.acquire(5, wait=False)
+        old.acquire(7, wait=False)
+        old.rate_limited('22', index=0)
+        old.rate_limited('11', index=1)
+        for keys in [('a', 'b'), ('a', 'b'), ('rotated',)]:
+            pool = BudgetPool(URL, 'model', keys, projects=('shared',) * len(keys), rpm=2)
+            with pytest.raises(llm_budget.QuotaExhausted):
+                pool.acquire(3, wait=False)
+            row, = pool.snapshot(path=path)
+            assert (row['requests_day'], row['tokens_minute'], row['cooldown_seconds']) == (2, 12, 22)
+        assert not any(row['requests_day'] for row in old.snapshot(path=path))
+
+
+def test_shared_project_rotates_credentials_even_with_other_loaded_projects(tmp_path):
+    with budget_database(tmp_path / 'mixed.sqlite'):
+        pool = BudgetPool(URL, 'mixed', ('first', 'second', 'third'), projects=('x', 'x', 'y'), rpm=2)
+        assert pool.parallelism == 2
+        assert [pool.acquire(1, wait=False)[0] for _ in range(4)] == [0, 2, 1, 2]
+        assert [row['requests_day'] for row in pool.snapshot()] == [2, 2]
+
+
+def test_empty_local_binding_is_one_anonymous_project():
+    pool = BudgetPool(URL, 'anonymous', (), projects=(), rpm=1)
+    assert pool.acquire(1, wait=False)[0] == 0
+    with pytest.raises(llm_budget.QuotaExhausted):
+        BudgetPool(URL, 'anonymous', (), projects=(), rpm=1).acquire(1, wait=False)

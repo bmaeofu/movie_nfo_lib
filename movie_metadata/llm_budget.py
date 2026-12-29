@@ -8,7 +8,7 @@ import threading
 import time
 from collections import deque
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
 from os import getenv
@@ -30,7 +30,11 @@ def budget_database(path: str | Path) -> Iterator[None]:
         _database = previous
 
 
-class DailyLimitReached(RuntimeError):
+class QuotaExhausted(RuntimeError):
+    """No eligible project can currently accept a reservation."""
+
+
+class DailyLimitReached(QuotaExhausted):
     """The rolling 24-hour request allowance is exhausted."""
 
 
@@ -82,24 +86,79 @@ def _ledger(path: Path | None, *, write: bool) -> Iterator[sqlite3.Connection | 
         yield db
 
 
-def _identity(base_url: str, model: str, key: str) -> bytes:
+def _identity(base_url: str, model: str, key: str | tuple[str, str]) -> bytes:
     url = urlsplit(base_url.strip())
     port = url.port or (443 if url.scheme == 'https' else 80)
     parts = (url.scheme, url.hostname, port, url.path.rstrip('/'), model.strip(), key)
     return hashlib.sha256(json.dumps(parts).encode()).digest()
 
 
+@dataclass
+class _Bucket:
+    events: deque[Reservation] = field(default_factory=deque)
+    until: float = 0.0
+
+
+# Configured pools can overlap across endpoints and live snapshot revisions.
+_project_buckets: dict[bytes, _Bucket] = {}
+_project_lock = threading.Lock()
+
+
 class BudgetPool:
     """Reserve on the least loaded eligible key, rotating ties within a pool."""
 
     def __init__(self, base_url: str, model: str, keys: tuple[str, ...], *,
+                 projects: tuple[str, ...] | None = None,
                  rpm: int | None = None, tpm: int | None = None, rpd: int | None = None):
         self.rpm, self.tpm, self.rpd = rpm, tpm, rpd
-        self._ids = tuple(_identity(base_url, model, key) for key in dict.fromkeys(keys or ('',)))
-        self._events: list[deque[Reservation]] = [deque() for _ in self._ids]
-        self._cooldowns = [0.0] * len(self._ids)
-        self._next_key = 0
+        unique = tuple(dict.fromkeys(keys or ('',)))
+        legacy = tuple(_identity(base_url, model, key) for key in unique)
+        if projects == () and unique == ('',):
+            self._ids = (_identity(base_url, model, ('anonymous', '')),)
+            self._legacy = ((legacy[0], self._ids[0]),)
+        elif projects is not None:
+            if len(unique) != len(projects) or not all(p.strip() for p in projects):
+                raise ValueError('Provide one project per distinct credential')
+            self._ids = tuple(_identity(base_url, model, ('project', p)) for p in projects)
+            self._legacy = tuple(zip(legacy, self._ids))
+        else:
+            self._ids = legacy
+            self._legacy = ()
+        self._bound_path: Path | None = None
+        groups: dict[bytes, list[int]] = {}
+        for index, identity in enumerate(self._ids):
+            groups.setdefault(identity, []).append(index)
+        self._groups = tuple(groups.values())
+        self._indices = tuple(group[0] for group in self._groups)
+        self.parallelism = len(self._groups)
+        self._memory = _project_buckets if projects is not None else {}
+        self._next_group = 0
+        self._next_key = [0] * self.parallelism
         self._lock = threading.Lock()
+
+    def _guard(self, path: Path | None):
+        return _project_lock if path is None and self._legacy else self._lock
+
+    def _bucket(self, index: int) -> _Bucket:
+        identity = self._ids[index]
+        if identity not in self._memory:
+            self._memory[identity] = _Bucket()
+        return self._memory[identity]
+
+    @contextmanager
+    def _reservation_ledger(self, path: Path | None) -> Iterator[sqlite3.Connection | None]:
+        with _ledger(path, write=True) as db:
+            if db is not None and self._legacy and self._bound_path != path:
+                for old, new in self._legacy:
+                    db.execute('UPDATE budget_events SET identity=? WHERE identity=?', (new, old))
+                    db.execute('INSERT INTO budget_cooldowns(identity, until) '
+                               'SELECT ?, until FROM budget_cooldowns WHERE identity=? '
+                               'ON CONFLICT(identity) DO UPDATE SET until=max(until, excluded.until)',
+                               (new, old))
+                    db.execute('DELETE FROM budget_cooldowns WHERE identity=?', (old,))
+            yield db
+        # Only mark a migration complete after a successful COMMIT.
+        self._bound_path = path
 
     def __len__(self) -> int:
         return len(self._ids)
@@ -111,7 +170,8 @@ class BudgetPool:
                reporting: bool = False) -> _Usage:
         need_minute = reporting or self.rpm or self.tpm
         if db is None:
-            events = self._events[index]
+            bucket = self._bucket(index)
+            events = bucket.events
             while events and events[0][0] <= now - 86400:
                 events.popleft()
             minute = []
@@ -121,7 +181,7 @@ class BudgetPool:
                         break
                     minute.append((stamp, int(cost)))
                 minute.reverse()
-            return _Usage(len(events), minute, max(0.0, self._cooldowns[index] - now))
+            return _Usage(len(events), minute, max(0.0, bucket.until - now))
         identity = self._ids[index]
         day = 0
         if reporting or self.rpd:
@@ -161,49 +221,61 @@ class BudgetPool:
         return delay, pressure, reason
 
     def acquire(self, estimated_tokens: int, *, wait: bool,
-                log: Callable[[str], None] | None = None, only_index: int | None = None,
+                log: Callable[[str], None] | None = None, exclude: frozenset[int] = frozenset(),
                 ) -> tuple[int, Reservation]:
         path = _database
         scope = 'shared' if path else 'process-local'
         tokens = max(1, int(estimated_tokens))
         if self.tpm and tokens > self.tpm:
             if not wait:
-                raise RuntimeError(f"Endpoint's {scope} token-per-minute limit reached")
+                raise QuotaExhausted(f"Endpoint's {scope} token-per-minute limit reached")
             tokens = self.tpm
         last_wait = None
         while True:
-            with self._lock, _ledger(path, write=True) as db:
+            with self._guard(path), self._reservation_ledger(path) as db:
                 now = time.time() if db else time.monotonic()
-                index = self._next_key if only_index is None else only_index
-                usage = self._usage(db, index, now)
-                capacity = self._capacity(usage, now, tokens)
-                if only_index is None:
-                    for offset in range(1, len(self)):
-                        other = (self._next_key + offset) % len(self)
-                        candidate = self._usage(db, other, now)
-                        choice = self._capacity(candidate, now, tokens)
-                        if choice[:2] < capacity[:2]:
-                            index, usage, capacity = other, candidate, choice
+                capacity = None
+                for offset in range(self.parallelism):
+                    group = (self._next_group + offset) % self.parallelism
+                    members = self._groups[group]
+                    for step in range(len(members)):
+                        position = (self._next_key[group] + step) % len(members)
+                        other = members[position]
+                        if other not in exclude:
+                            break
+                    else:
+                        continue
+                    candidate = self._usage(db, other, now)
+                    choice = self._capacity(candidate, now, tokens)
+                    if capacity is None or choice[:2] < capacity[:2]:
+                        chosen, cursor = group, position
+                        index, usage, capacity = other, candidate, choice
+                        if choice[:2] == (0, 0):
+                            break
+                if capacity is None:
+                    raise QuotaExhausted('No eligible credentials')
                 delay, _, reason = capacity
                 if not delay:
                     event = Reservation(now, tokens, index, path)
                     if db is None:
-                        self._events[index].append(event)
+                        self._bucket(index).events.append(event)
                     else:
                         event.row_id = db.execute(
                             'INSERT INTO budget_events(identity, stamp, tokens) VALUES (?, ?, ?)',
                             (self._ids[index], now, tokens)).lastrowid
-                    self._next_key = (index + 1) % len(self)
+                    self._next_group = (chosen + 1) % self.parallelism
+                    self._next_key[chosen] = (cursor + 1) % len(self._groups[chosen])
                     return index, event
-                if reason == 'RPD':
-                    raise DailyLimitReached(f"Endpoint's {scope} daily request limit reached")
-                if not wait:
-                    if reason == 'HTTP 429 Cooldown':
-                        raise RuntimeError('Endpoint is temporarily rate-limited')
-                    kind = 'request' if reason == 'RPM' else 'token'
-                    raise RuntimeError(f"Endpoint's {scope} {kind}-per-minute limit reached")
-                # Re-evaluate token reservations at the first expiry.
-                poll_after = usage.minute[0][0] + 60 - now if reason == 'TPM' else delay
+            # A denied first reservation must still commit the legacy merge.
+            if reason == 'RPD':
+                raise DailyLimitReached(f"Endpoint's {scope} daily request limit reached")
+            if not wait:
+                if reason == 'HTTP 429 Cooldown':
+                    raise QuotaExhausted('Endpoint is temporarily rate-limited')
+                kind = 'request' if reason == 'RPM' else 'token'
+                raise QuotaExhausted(f"Endpoint's {scope} {kind}-per-minute limit reached")
+            # Re-evaluate token reservations at the first expiry.
+            poll_after = usage.minute[0][0] + 60 - now if reason == 'TPM' else delay
             if log is not None and last_wait != (index, reason):
                 log(f'{self.label(index)} {reason}: Wartezeit {max(0.2, delay):.2f} s')
                 last_wait = (index, reason)
@@ -211,7 +283,7 @@ class BudgetPool:
 
     def record_tokens(self, event: Reservation, tokens: int) -> None:
         if tokens > 0:
-            with self._lock, _ledger(event.path, write=True) as db:
+            with self._guard(event.path), _ledger(event.path, write=True) as db:
                 if db is not None:
                     db.execute('UPDATE budget_events SET tokens=? WHERE id=?', (tokens, event.row_id))
                 event[1] = float(tokens)
@@ -220,14 +292,14 @@ class BudgetPool:
         if db is not None:
             db.execute('DELETE FROM budget_events WHERE id=?', (event.row_id,))
         else:
-            events = self._events[event.index]
+            events = self._bucket(event.index).events
             for i in range(len(events) - 1, -1, -1):
                 if events[i] is event:
                     del events[i]
                     return
 
     def release(self, event: Reservation) -> None:
-        with self._lock, _ledger(event.path, write=True) as db:
+        with self._guard(event.path), _ledger(event.path, write=True) as db:
             self._release(db, event)
 
     def rate_limited(self, retry_after: str | None, *, index: int = 0,
@@ -240,12 +312,13 @@ class BudgetPool:
         except (TypeError, ValueError):
             delay = 60.0
         path = event.path if event is not None else _database
-        with self._lock, _ledger(path, write=True) as db:
+        with self._guard(path), _ledger(path, write=True) as db:
             if event is not None:
                 index = event.index
                 self._release(db, event)
             if db is None:
-                self._cooldowns[index] = max(self._cooldowns[index], time.monotonic() + delay)
+                bucket = self._bucket(index)
+                bucket.until = max(bucket.until, time.monotonic() + delay)
             else:
                 db.execute('INSERT INTO budget_cooldowns(identity, until) VALUES (?, ?) '
                            'ON CONFLICT(identity) DO UPDATE SET until=max(until, excluded.until)',
@@ -254,28 +327,30 @@ class BudgetPool:
 
     def available(self) -> bool:
         path = _database
-        with self._lock, _ledger(path, write=False) as db:
+        with self._guard(path), _ledger(path, write=False) as db:
             if path is None:
-                return min(self._cooldowns) <= time.monotonic()
+                now = time.monotonic()
+                return any(self._bucket(index).until <= now for index in range(len(self)))
             if db is None:
                 return True
             now = time.time()
             return any(not db.execute('SELECT 1 FROM budget_cooldowns WHERE identity=? AND until>?',
-                                      (identity, now)).fetchone() for identity in self._ids)
+                                      (self._ids[index], now)).fetchone() for index in self._indices)
 
-    def _read(self, path: Path | None, indices: range) -> list[_Usage]:
-        with self._lock, _ledger(path, write=False) as db:
+    def _read(self, path: Path | None, indices: range | tuple[int, ...]) -> list[_Usage]:
+        with self._guard(path), _ledger(path, write=False) as db:
             if path is not None and db is None:
                 return [_Usage(0, [], 0.0) for _ in indices]
             now = time.time() if db else time.monotonic()
             return [self._usage(db, index, now, reporting=True) for index in indices]
 
-    def snapshot(self, *, path: str | Path) -> list[dict[str, int | float | None]]:
-        usages = self._read(Path(path).absolute(), range(len(self)))
+    def snapshot(self, *, path: str | Path | None = None) -> list[dict[str, int | float | None]]:
+        indices = self._indices
+        usages = self._read(Path(path).absolute() if path is not None else _database, indices)
         return [dict(key_index=index, cooldown_seconds=usage.cooldown, rpm=self.rpm,
                      tpm=self.tpm, rpd=self.rpd, requests_minute=len(usage.minute),
                      tokens_minute=usage.tokens, requests_day=usage.day)
-                for index, usage in enumerate(usages)]
+                for index, usage in zip(indices, usages)]
 
     def remaining(self, index: int) -> str:
         usage, = self._read(_database, range(index, index + 1))
