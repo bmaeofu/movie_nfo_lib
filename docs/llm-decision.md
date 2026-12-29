@@ -1,9 +1,36 @@
 # Plot comparison endpoints
 
-The shared library reads endpoint environment variables from the **consumer
-process**. Configure them in each consumer container; another container's
-environment is not inherited. Keep API keys in the deployment's secret store.
-Enabling a cloud endpoint sends both plot descriptions to that provider.
+## Internal LLM service
+
+Set only `LLM_SERVICE_URL=http://llm-service:8643` on a networked Avior-Dedup
+client. Configure provider URLs, models, keys and limits on the service instead.
+When this URL is set, a failed service request never falls back to local
+provider credentials. Keep this internal API on a trusted network: requests
+contain descriptions and classification context, and can incur charges.
+
+The web service calls `movie_metadata.llm_service.handle(operation, payload)`
+in a worker thread. `GET /v1/models` and `GET /v1/budgets` use an empty payload.
+`POST /v1/preflight` checks plot endpoints. `POST /v1/plot` accepts a plot pair;
+only a failed primary can trigger a second request for the fallback lane.
+`POST /v1/classify` accepts data-only classification batches or review messages.
+The client supplies task definitions and thresholds, and owns its files and
+verdict caches. No provider URLs, API keys or cache paths are accepted as options.
+
+Set `LLM_BUDGET_DB=/state/budgets.sqlite` before service startup. Mount a local
+persistent directory there, shared by workers on the same host. A transaction
+reserves requests and estimated tokens before each call. Success reconciles
+reported usage, failure releases the reservation and HTTP 429 records a shared
+cooldown. Abandoned reservations expire with their rolling windows. The ledger
+stores hashed provider/model/key identities, timestamps and counts, not raw
+keys or prompts. The displayed limits are local estimates, not account balances.
+Chat roles also support `LLM_CHAT_TPM`, `LLM_CHAT_RPD` and their `LLM_CHAT_PAID_*`
+counterparts. A missing limit does not impose a new cap.
+
+## Standalone mode and service-side configuration
+
+Without a service URL the library can still call providers directly. Without a
+ledger path the standalone counters remain process-local. Keep API keys in the
+deployment's secret store. A cloud endpoint receives both plot descriptions.
 
 With no `LLM_DECISION_*` variables, existing `OLLAMA_*` settings and the
 existing Ollama selection and fallback remain unchanged. With explicit
@@ -108,9 +135,9 @@ When neither key can serve a non-waiting request, the remaining fallback chain
 is tried. A 429 temporarily cools down only that key, using `Retry-After`
 seconds when supplied, otherwise 60 seconds. By default, selection stays on
 the successful fallback for the rest of the run. The local RPM/TPM/RPD
-accounting is per endpoint, key and process, uses a rolling 24-hour day and
-estimated input tokens, and is lost on restart. It cannot coordinate other
-consumers or enforce provider-wide or project-wide limits. Provider responses
+accounting is per provider, model and key, with rolling minute and 24-hour
+windows. Processes using the same ledger see each other's reservations. The
+service cannot count calls made outside its ledger. Provider responses
 remain authoritative; separate keys can share a quota. Free-tier availability,
 limits and billing depend on the provider and account.
 

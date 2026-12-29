@@ -26,12 +26,13 @@ def _response(status: int, payload=None, headers=None):
     )
 
 
-def _install_chain(monkeypatch, *, local_primary=True, local_fallback=True):
+def _install_chain(monkeypatch, *, local_primary=True, local_fallback=True, tpm=""):
     endpoints = load_configured_endpoints({
         "LLM_DECISION_API": "decisions",
         "LLM_DECISION_BASE_URL": "https://decision.example/v1beta",
         "LLM_DECISION_MODEL": "gemini-decision-2",
         "LLM_DECISION_API_KEY": "decision-secret",
+        "LLM_DECISION_TPM": tpm,
     })
     assert endpoints is not None
     endpoint = endpoints[0]
@@ -148,11 +149,9 @@ def test_preflight_explains_mixed_chain_without_secrets_or_extra_requests(monkey
 
 @pytest.mark.parametrize("reason", ["Cooldown", "TPM", "Verbindungsfehler"])
 def test_preflight_reports_safe_failure_and_prompt_skip(monkeypatch, capsys, reason):
-    primary = _install_chain(monkeypatch)
+    primary = _install_chain(monkeypatch, tpm="1" if reason == "TPM" else "")
     if reason == "Cooldown":
         primary.rate_limited("60")
-    elif reason == "TPM":
-        primary.tpm = 1
     calls = []
 
     def post(*args, **kwargs):

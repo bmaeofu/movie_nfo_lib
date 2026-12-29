@@ -2,7 +2,6 @@
 
 import json
 import math
-import threading
 import time
 from dataclasses import dataclass, field
 from types import MappingProxyType, SimpleNamespace
@@ -12,6 +11,8 @@ from urllib.parse import urlsplit
 import requests
 from httpx import InvalidURL
 from openai import OpenAI
+
+from .llm_budget import BudgetPool, DailyLimitReached, Reservation
 
 
 DECISION_QUESTION = (
@@ -62,19 +63,9 @@ def _usage_tokens(usage: Any) -> int:
     return 0
 
 
-class _DailyLimitReached(RuntimeError):
-    """The rolling 24-hour request allowance is exhausted."""
-
-
-@dataclass
-class _KeyBudget:
-    events: list[list[float]] = field(default_factory=list)
-    cooldown_until: float = 0.0
-
-
 @dataclass
 class ConfiguredEndpoint:
-    """A configured endpoint with process-local, conservative quota accounting."""
+    """A configured endpoint with conservative quota accounting."""
 
     api: str
     base_url: str
@@ -88,9 +79,7 @@ class ConfiguredEndpoint:
     api_key_1: str = field(default="", repr=False, kw_only=True)
     auth: str = field(default="", kw_only=True)
     role: str = field(default="primary", kw_only=True)
-    _budgets: tuple[_KeyBudget, ...] = field(init=False, repr=False)
-    _next_key: int = field(default=0, init=False, repr=False)
-    _lock: Any = field(default_factory=threading.RLock, repr=False)
+    budget: BudgetPool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.api in DECISION_PROTOCOLS:
@@ -99,8 +88,15 @@ class ConfiguredEndpoint:
                 raise ValueError("AUTH must be bearer, x-goog-api-key or x-api-key")
         elif self.auth:
             raise ValueError("AUTH is only supported for typed decision protocols")
-        dual = self.api in DECISION_PROTOCOLS and self.api_key_1 and self.api_key_1 != self.api_key
-        self._budgets = (_KeyBudget(), _KeyBudget()) if dual else (_KeyBudget(),)
+        keys = (self.api_key,)
+        if self.api in DECISION_PROTOCOLS and self.api_key_1:
+            keys += (self.api_key_1,)
+        provider = self.base_url.rstrip("/")
+        if self.api in DECISION_PROTOCOLS:
+            path = DECISION_PROTOCOLS[self.api].path
+            if urlsplit(provider).path.endswith(path):
+                provider = provider.removesuffix(path)
+        self.budget = BudgetPool(provider, self.model, keys, rpm=self.rpm, tpm=self.tpm, rpd=self.rpd)
         if self.api in ("openai", "ollama"):
             self.client = OpenAI(
                 base_url=self.base_url,
@@ -110,148 +106,25 @@ class ConfiguredEndpoint:
             )
 
     def available(self) -> bool:
-        with self._lock:
-            now = time.monotonic()
-            return any(now >= budget.cooldown_until for budget in self._budgets)
+        return self.budget.available()
 
-    def _capacity(self, budget: _KeyBudget, now: float, tokens: int) -> tuple[float, float, str]:
-        """Return delay, utilization and limiting factor under the endpoint lock."""
-        events = budget.events
-        if events and now - events[0][0] >= 86400:
-            events[:] = [event for event in events if now - event[0] < 86400]
-        if self.rpd is not None and len(events) >= self.rpd:
-            return math.inf, 1.0, "RPD"
-        delay = max(0.0, budget.cooldown_until - now)
-        reason = "HTTP 429 Cooldown" if delay else ""
-        pressure = len(events) / self.rpd if self.rpd else 0.0
-        if self.rpm or self.tpm:
-            first = len(events)
-            used = 0.0
-            while first and now - events[first - 1][0] < 60:
-                first -= 1
-                used += events[first][1]
-            count = len(events) - first
-            if self.rpm:
-                pressure = max(pressure, count / self.rpm)
-                if count >= self.rpm:
-                    seconds = events[first][0] + 60 - now
-                    if seconds > delay:
-                        delay, reason = seconds, "RPM"
-            if self.tpm:
-                pressure = max(pressure, used / self.tpm)
-                excess = used + tokens - self.tpm
-                while excess > 0 and first < len(events):
-                    timestamp, cost = events[first]
-                    first += 1
-                    excess -= cost
-                    seconds = timestamp + 60 - now
-                    if seconds > delay:
-                        delay, reason = seconds, "TPM"
-        return delay, pressure, reason
-
-    def _label(self, index: int) -> str:
-        return f"Decisions Key {index}" if len(self._budgets) > 1 else "Decisions"
-
-    def _acquire(self, estimated_tokens: int, *, wait: bool,
-                 log: Callable[[str], None] | None = None,
-                 only_index: int | None = None) -> tuple[int, list[float]]:
-        """Reserve atomically on the least loaded eligible key, rotating ties."""
-        tokens = max(1, int(estimated_tokens))
-        if self.tpm and tokens > self.tpm:
-            if not wait:
-                raise RuntimeError("Endpoint's process-local token-per-minute limit reached")
-            tokens = self.tpm
-        last_wait = None
-        while True:
-            with self._lock:
-                now = time.monotonic()
-                index = self._next_key if only_index is None else only_index
-                delay, pressure, reason = self._capacity(self._budgets[index], now, tokens)
-                if only_index is None and len(self._budgets) == 2:
-                    other = self._capacity(self._budgets[1 - index], now, tokens)
-                    if other[:2] < (delay, pressure):
-                        index = 1 - index
-                        delay, pressure, reason = other
-                if not delay:
-                    event = [now, float(tokens)]
-                    self._budgets[index].events.append(event)
-                    self._next_key = (index + 1) % len(self._budgets)
-                    return index, event
-                if reason == "RPD":
-                    raise _DailyLimitReached("Endpoint's process-local daily request limit reached")
-                if not wait:
-                    if reason == "HTTP 429 Cooldown":
-                        raise RuntimeError("Endpoint is temporarily rate-limited")
-                    kind = "request" if reason == "RPM" else "token"
-                    raise RuntimeError(f"Endpoint's process-local {kind}-per-minute limit reached")
-                poll_after = delay
-                if reason == "TPM":
-                    # Re-evaluate reservations at the first expiry, even if the
-                    # current estimate requires several events to expire.
-                    for timestamp, _ in self._budgets[index].events:
-                        if now - timestamp < 60:
-                            poll_after = min(delay, timestamp + 60 - now)
-                            break
-            if log is not None and last_wait != (index, reason):
-                log(f"{self._label(index)} {reason}: Wartezeit {max(0.2, delay):.2f} s")
-                last_wait = (index, reason)
-            time.sleep(max(0.2, min(poll_after, 5.0)))
-
-    def reserve(self, estimated_tokens: int) -> list[float]:
-        return self._acquire(estimated_tokens, wait=False)[1]
+    def reserve(self, estimated_tokens: int) -> Reservation:
+        return self.budget.acquire(estimated_tokens, wait=False)[1]
 
     def wait_for_budget(
         self, estimated_tokens: int, *, log: Callable[[str], None] | None = None,
-    ) -> list[float]:
-        return self._acquire(estimated_tokens, wait=True, log=log)[1]
+    ) -> Reservation:
+        return self.budget.acquire(estimated_tokens, wait=True, log=log)[1]
 
-    def record_tokens(self, event: list[float], tokens: int) -> None:
-        if tokens > 0:
-            with self._lock:
-                event[1] = float(tokens)
+    def record_tokens(self, event: Reservation, tokens: int) -> None:
+        self.budget.record_tokens(event, tokens)
 
-    def release(self, event: list[float]) -> None:
-        """Drop only this reservation, including when timestamps and costs tie."""
-        with self._lock:
-            for budget in self._budgets:
-                for i in range(len(budget.events) - 1, -1, -1):
-                    if budget.events[i] is event:
-                        del budget.events[i]
-                        return
+    def release(self, event: Reservation) -> None:
+        self.budget.release(event)
 
-    def _remaining_budget(self, index: int) -> str:
-        """Snapshot rolling usage, including in-flight reservations."""
-        with self._lock:
-            now = time.monotonic()
-            minute = day = tokens = 0
-            for timestamp, cost in self._budgets[index].events:
-                age = now - timestamp
-                if age < 86400:
-                    day += 1
-                if age < 60:
-                    minute += 1
-                    tokens += int(cost)
-
-        def left(limit: int | None, used: int) -> str:
-            return "unbegrenzt" if limit is None else str(max(0, limit - used))
-
-        return f"RPM={left(self.rpm, minute)} TPM={left(self.tpm, tokens)} RPD={left(self.rpd, day)}"
-
-    @staticmethod
-    def _retry_after_seconds(retry_after: str | None) -> float:
-        try:
-            delay = max(1.0, float(retry_after or 60))
-            if not math.isfinite(delay):
-                delay = 60.0
-        except (TypeError, ValueError):
-            delay = 60.0
-        return delay
-
-    def rate_limited(self, retry_after: str | None, *, index: int = 0) -> None:
-        delay = self._retry_after_seconds(retry_after)
-        with self._lock:
-            budget = self._budgets[index]
-            budget.cooldown_until = max(budget.cooldown_until, time.monotonic() + delay)
+    def rate_limited(self, retry_after: str | None, *, index: int = 0,
+                     event: Reservation | None = None) -> None:
+        self.budget.rate_limited(retry_after, index=index, event=event)
 
     def _decisions_request(
         self,
@@ -272,13 +145,13 @@ class ConfiguredEndpoint:
             1, len(json.dumps(body, ensure_ascii=False)) // 3 + 1000
         )
         # A non-waiting preflight or plot call can still use the other project.
-        tries = max(len(self._budgets), int(attempts))
+        tries = max(len(self.budget), int(attempts))
         only_index = None
         retry_error = None
         reservation = min(estimated, self.tpm) if wait and self.tpm else estimated
         for attempt in range(tries):
             try:
-                index, event = self._acquire(
+                index, event = self.budget.acquire(
                     reservation, wait=wait and retry_error is None and attempt < attempts,
                     log=log, only_index=only_index,
                 )
@@ -286,13 +159,13 @@ class ConfiguredEndpoint:
                 if retry_error is not None:
                     # An inaccessible alternate project must not delay model fallback.
                     raise RuntimeError(retry_error) from None
-                if isinstance(exc, _DailyLimitReached) and log is not None:
+                if isinstance(exc, DailyLimitReached) and log is not None:
                     log("Decisions RPD erschöpft: Tageslimit erreicht, keine Wartezeit")
                 raise
             try:
-                if attempt and log is not None and len(self._budgets) == 2:
-                    reason = f"{self._label(1 - index)}: {retry_error}; " if retry_error else ""
-                    log(f"{reason}{self._label(index)}: neuer Versuch {attempt + 1}/{tries}")
+                if attempt and log is not None and len(self.budget) == 2:
+                    reason = f"{self.budget.label(1 - index)}: {retry_error}; " if retry_error else ""
+                    log(f"{reason}{self.budget.label(index)}: neuer Versuch {attempt + 1}/{tries}")
                 if on_request is not None and attempt == 0:
                     on_request()
             except BaseException:
@@ -324,26 +197,23 @@ class ConfiguredEndpoint:
                     retry_after = response_headers.get("Retry-After")
                 except AttributeError:
                     retry_after = None
-                with self._lock:
-                    self.release(event)
-                    self.rate_limited(retry_after, index=index)
-                delay = self._retry_after_seconds(retry_after)
+                delay = self.budget.rate_limited(retry_after, event=event)
                 if attempt + 1 >= tries:
                     if log is not None:
-                        log(f"{self._label(index)} HTTP 429: Cooldown {delay:.2f} s, kein weiterer Versuch")
+                        log(f"{self.budget.label(index)} HTTP 429: Cooldown {delay:.2f} s, kein weiterer Versuch")
                     raise RuntimeError("Decisions API rate limited (429)")
-                single_retry = not wait and len(self._budgets) == 1
+                single_retry = not wait and len(self.budget) == 1
                 if log is not None:
-                    if len(self._budgets) == 2:
-                        log(f"{self._label(index)} HTTP 429: Cooldown {delay:.2f} s")
+                    if len(self.budget) == 2:
+                        log(f"{self.budget.label(index)} HTTP 429: Cooldown {delay:.2f} s")
                     else:
-                        retry = f"{self._label(index)} HTTP 429: neuer Versuch {attempt + 2}/{tries}"
+                        retry = f"{self.budget.label(index)} HTTP 429: neuer Versuch {attempt + 2}/{tries}"
                         log(f"{retry}, Wartezeit {delay + 0.05:.2f} s" if single_retry else retry)
                 if single_retry:
                     time.sleep(delay + 0.05)
                 continue
             self.release(event)
-            if not retryable or attempt or len(self._budgets) == 1:
+            if not retryable or attempt or len(self.budget) == 1:
                 raise RuntimeError(error)
             # Releasing the reservation can make the failed project look least
             # loaded again. Restrict only this request, not subsequent batches.
@@ -363,8 +233,8 @@ class ConfiguredEndpoint:
         self.record_tokens(event, tokens)
         if log is not None:
             source = "gemeldet" if tokens else "geschätzt"
-            log(f"{self._label(index)} Token={tokens or estimated} ({source}), "
-                f"lokal übrig: {self._remaining_budget(index)}")
+            log(f"{self.budget.label(index)} Token={tokens or estimated} ({source}), "
+                f"lokal übrig: {self.budget.remaining(index)}")
         return answers, tokens
 
     def decisions_batch(
@@ -402,7 +272,7 @@ class ConfiguredEndpoint:
             },
             wait=False,
             attempts=1,
-            log=print if len(self._budgets) == 2 else None,
+            log=print if len(self.budget) == 2 else None,
             on_request=on_request,
         )
         try:

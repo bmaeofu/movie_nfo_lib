@@ -6,6 +6,11 @@ Public modules:
     metadata    — .txt/.log extractors, country normalization, episode detection
     apis        — TMDb/OMDb API wrappers
     llm         — preflight/endpoint selection (Decisions + local Ollama), smart_compare, compare_nfo_with_external
+    llm_router  — shared classification, task policy callbacks and model status
+    llm_client  — URL-only HTTP client for the internal LLM service
+    llm_service — synchronous service operations; does not serve HTTP itself
+    llm_budget  — atomic cross-process token, request and cooldown accounting
+    llm_chat    — shared OpenAI and Ollama chat transports and fallback policy
     nfo_xml     — NFO/XML template loading, tag operations, persistence
     candidates  — TMDb candidate matching, year fallback, title-contains fallback
     suffixes    — single source of truth for video and sibling filename suffixes
@@ -28,4 +33,4 @@ from movie_metadata.config import (
 )
 
 #: Uebernommen aus dem jeweiligen Git-Tag des Library-Repos; bei jedem Release bumpen.
-__version__ = "1.2.18"
+__version__ = "1.2.19"

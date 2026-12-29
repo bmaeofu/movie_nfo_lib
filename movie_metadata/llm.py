@@ -15,6 +15,7 @@ from collections.abc import Iterator, Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
 from importlib.resources import files
@@ -26,6 +27,8 @@ from typing import Any, Callable
 import requests
 from openai import OpenAI
 
+from movie_metadata import llm_client
+from movie_metadata.llm_budget import BudgetPool
 from movie_metadata.config import (
     DEBUG_LLM_SELECTION,
     DEEPMODEL,
@@ -68,22 +71,23 @@ FALLBACK: str = "fallback_ollama_instance"
 LOCAL_PREFERRED: str = "local_ollama_instance"
 LOCAL_FALLBACK: str = "local_fallback_ollama_instance"
 
+_provider_env = {} if llm_client.enabled() else os.environ
 CLIENTS: dict[str, dict[str, Any]] = {
     PREFERRED: {
-        "base_url": os.environ.get("OLLAMA_BASE_URL", ""),
+        "base_url": _provider_env.get("OLLAMA_BASE_URL", ""),
         "api_key": "ollama",
         # Instanz-eigenes Modell (Rollen-Modell bleibt Default, siehe model_for_client()).
-        "model": os.environ.get("OLLAMA_MODEL", "") or None,
+        "model": _provider_env.get("OLLAMA_MODEL", "") or None,
     },
     FALLBACK: {
-        "base_url": os.environ.get("OLLAMA_BASE_URL_FALLBACK", ""),
+        "base_url": _provider_env.get("OLLAMA_BASE_URL_FALLBACK", ""),
         "api_key": "ollama",
-        "model": os.environ.get("OLLAMA_MODEL_FALLBACK", "") or None,
+        "model": _provider_env.get("OLLAMA_MODEL_FALLBACK", "") or None,
     },
 }
 
 _endpoint_errors: dict[str, str] = {}
-_configured_endpoints = load_configured_endpoints(os.environ, on_error=_endpoint_errors.__setitem__)
+_configured_endpoints = load_configured_endpoints(_provider_env, on_error=_endpoint_errors.__setitem__)
 if _configured_endpoints is not None:
     _by_role = {ep.role: ep for ep in _configured_endpoints}
     for _role, _key in (("primary", PREFERRED), ("fallback", FALLBACK)):
@@ -141,6 +145,41 @@ def _candidate_client_keys() -> tuple[str, ...]:
     return tuple(ordered)
 
 
+@dataclass
+class _PlotRequest:
+    selected: str | None = None
+    retry_fallback: bool = False
+    reasoning: bool = True
+    logs: list[str] = field(default_factory=list)
+
+
+# The service handles unrelated jobs concurrently; only provider budgets and
+# endpoint locks are shared. Consumer preflight belongs to the CLI subprocess.
+_serving: ContextVar[_PlotRequest | None] = ContextVar("plot_request", default=None)
+_remote_preflight: dict[str, Any] | None = None
+_remote_result: ContextVar[dict[str, Any] | None] = ContextVar("plot_result", default=None)
+
+
+def _remote_enabled() -> bool:
+    return _serving.get() is None and llm_client.enabled()
+
+
+def _provenance(key: str | None) -> dict[str, Any]:
+    if key and _remote_enabled():
+        for data in (_remote_result.get(), _remote_preflight):
+            if data and data.get("client_key") == key:
+                return data
+    return {}
+
+
+def _plot_log(message: str) -> None:
+    request = _serving.get()
+    if request is None:
+        print(message, flush=True)
+    else:
+        request.logs.append(message)
+
+
 def model_for_client(client_key: str | None, requested_model: str | None = None) -> str | None:
     """Modell für eine Instanz: instanz-eigenes Modell, sonst das angeforderte.
 
@@ -149,17 +188,21 @@ def model_for_client(client_key: str | None, requested_model: str | None = None)
     Ist kein Instanzmodell gesetzt, gilt das angeforderte (Rollen-)Modell — das
     bisherige Verhalten bleibt damit unverändert.
     """
-    info = CLIENTS.get(client_key or "") or {}
+    info = _provenance(client_key) or CLIENTS.get(client_key or "") or {}
     return info.get("model") or requested_model
 
 
 def _client_url_for_log(client_key: str | None) -> str:
     """Return the configured endpoint without URL credentials or query secrets."""
-    info = CLIENTS.get(client_key or "") or {}
-    base_url = str(info.get("base_url") or "").strip()
+    info = _provenance(client_key) or CLIENTS.get(client_key or "") or {}
+    base_url = str(info.get("url") or info.get("base_url") or "").strip()
     if not base_url:
         return "-"
     parsed = urlsplit(base_url)
+    if _serving.get() or _remote_enabled():
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return "-"
+        return urlunsplit((parsed.scheme, parsed.netloc.rsplit("@", 1)[-1], "", "", ""))
     if not parsed.netloc:
         return base_url.partition("?")[0].partition("#")[0]
     safe_netloc = parsed.netloc.rsplit("@", 1)[-1]
@@ -167,6 +210,10 @@ def _client_url_for_log(client_key: str | None) -> str:
 
 def describe_llm_models(requested_model: str | None = None) -> str:
     """Instanz → Modell als Text für Logs und Diagnose."""
+    if _remote_enabled():
+        if not _remote_preflight:
+            return "LLM service"
+        return f"{_remote_preflight['client_key']}={_remote_preflight.get('model') or '-'}"
     return ", ".join(
         f"{key}={model_for_client(key, requested_model) or '-'}" for key in CLIENTS
     )
@@ -178,6 +225,8 @@ def describe_llm_instances(requested_model: str | None = None, timeout: float = 
     Damit ist im Log nachvollziehbar, warum eine Instanz gewählt oder verworfen
     wurde (z. B. bevorzugte Instanz nicht erreichbar oder Modell fehlt).
     """
+    if _remote_enabled():
+        return describe_llm_models(requested_model)
     parts = []
     for key, info in CLIENTS.items():
         instance_model = model_for_client(key, requested_model)
@@ -208,9 +257,11 @@ def describe_llm_instances(requested_model: str | None = None, timeout: float = 
 
 # Instantiate OpenAI client objects from the base_url/api_key entries
 for _k, _info in list(CLIENTS.items()):
-    if "client" not in _info:
+    if llm_client.enabled():
+        _info.update(client=None, disabled=True)
+    elif "client" not in _info:
         try:
-            _info["client"] = OpenAI(base_url=_info.get("base_url"), api_key=_info.get("api_key"))
+            _info["client"] = OpenAI(base_url=_info.get("base_url"), api_key=_info.get("api_key"), max_retries=0)
         except Exception:
             _info["client"] = None
 
@@ -241,6 +292,8 @@ _before_write: ContextVar[Callable[[], None] | None] = ContextVar("before_write"
 
 def independent_decisions_enabled() -> bool:
     """Enable independent quotas only for an explicitly configured Decisions pair."""
+    if _remote_enabled():
+        return bool(_remote_preflight and _remote_preflight.get("independent"))
     if os.environ.get("LLM_DECISION_INDEPENDENT_QUOTAS", "").strip().lower() not in {
         "1", "true", "yes", "on",
     }:
@@ -259,6 +312,7 @@ def plot_comparison_scope(
 ) -> Iterator[None]:
     """Bind recording-local fallback notification, write barrier and provenance."""
     client = _comparison_client.set(None)
+    provenance = _remote_result.set(None)
     notification = _on_fallback.set(on_fallback)
     barrier = _before_write.set(before_write)
     try:
@@ -267,6 +321,7 @@ def plot_comparison_scope(
         _before_write.reset(barrier)
         _on_fallback.reset(notification)
         _comparison_client.reset(client)
+        _remote_result.reset(provenance)
 
 
 def comparison_client_key() -> str | None:
@@ -330,7 +385,7 @@ def _model_matches_in_entries(model: str | None, model_entries: Any) -> bool:
 
 def _mark_model_unavailable(client_key: str | None, model: str | None) -> None:
     normalized_model = _normalize_model_name(model)
-    if not client_key or not normalized_model:
+    if _serving.get() or not client_key or not normalized_model:
         return
     UNAVAILABLE_MODELS_BY_CLIENT.setdefault(client_key, set()).add(normalized_model)
     VERIFIED_MODELS_BY_CLIENT.get(client_key, set()).discard(normalized_model)
@@ -340,7 +395,7 @@ def _mark_model_unavailable(client_key: str | None, model: str | None) -> None:
 
 def _mark_model_verified(client_key: str | None, model: str | None) -> None:
     normalized_model = _normalize_model_name(model)
-    if not client_key or not normalized_model:
+    if _serving.get() or not client_key or not normalized_model:
         return
     VERIFIED_MODELS_BY_CLIENT.setdefault(client_key, set()).add(normalized_model)
     UNAVAILABLE_MODELS_BY_CLIENT.get(client_key, set()).discard(normalized_model)
@@ -352,22 +407,13 @@ def _verify_model_on_instance(client_key: str, model: str | None, timeout: float
     normalized_model = _normalize_model_name(model)
     if not normalized_model:
         return True
-    if normalized_model in VERIFIED_MODELS_BY_CLIENT.get(client_key, set()):
+    if not _serving.get() and normalized_model in VERIFIED_MODELS_BY_CLIENT.get(client_key, set()):
         return True
     client_obj = (CLIENTS.get(client_key) or {}).get("client")
     if client_obj is None:
         return False
     try:
-        if OLLAMA_NUM_CTX is not None:
-            _native_ollama_chat(client_obj, model, None, "ping", 1, False, timeout=timeout)
-        else:
-            client_obj.chat.completions.create(
-                model=model,
-                temperature=0,
-                max_tokens=1,
-                timeout=timeout,
-                messages=[{"role": "user", "content": "ping"}],
-            )
+        _chat_completion(client_obj, client_key, model, None, "ping", 1, False, timeout)
         _mark_model_verified(client_key, model)
         return True
     except Exception as exc:
@@ -453,11 +499,11 @@ def is_instance_available(client_key: str, model: str | None, timeout: float = L
     # Instanz-eigenes Modell prüfen, nicht das Rollen-Modell.
     model = model_for_client(client_key, model)
     normalized_model = _normalize_model_name(model)
-    if normalized_model and normalized_model in UNAVAILABLE_MODELS_BY_CLIENT.get(client_key, set()):
+    if not _serving.get() and normalized_model and normalized_model in UNAVAILABLE_MODELS_BY_CLIENT.get(client_key, set()):
         if DEBUG_LLM_SELECTION:
             logging.debug(f"is_instance_available: cached unavailable model for key={client_key} model={normalized_model}")
         return False
-    if normalized_model and normalized_model in VERIFIED_MODELS_BY_CLIENT.get(client_key, set()):
+    if not _serving.get() and normalized_model and normalized_model in VERIFIED_MODELS_BY_CLIENT.get(client_key, set()):
         return True
     probe = check_ollama_instance_and_model(
         info["base_url"],
@@ -509,7 +555,7 @@ _PREFLIGHT_REASONS = MappingProxyType({
 
 
 def _preflight_log(message: str) -> None:
-    print(f"LLM PREFLIGHT: {message}", flush=True)
+    _plot_log(f"LLM PREFLIGHT: {message}")
 
 
 def _preflight_label(key: str, model: str | None) -> str:
@@ -544,7 +590,7 @@ def _preflight_error(exc: Exception) -> str:
     match = _PREFLIGHT_HTTP.fullmatch(message)
     if match:
         return f"HTTP {match[1]}"
-    return _PREFLIGHT_REASONS.get(message, "Anfrage fehlgeschlagen")
+    return _PREFLIGHT_REASONS.get(message.replace("Endpoint's shared ", "Endpoint's process-local "), "Anfrage fehlgeschlagen")
 
 
 def _preflight_failure(client_key: str, model: str | None, timeout: float) -> str | None:
@@ -559,19 +605,8 @@ def _preflight_failure(client_key: str, model: str | None, timeout: float) -> st
     effective_model = model_for_client(client_key, model) or endpoint.model
     if endpoint.api in DECISION_PROTOCOLS:
         endpoint.decisions("preflight")
-    elif endpoint.api == "ollama" and OLLAMA_NUM_CTX is not None:
-        _native_ollama_chat(
-            endpoint.client, effective_model, None, "ping", 1, False,
-            timeout=endpoint.timeout,
-        )
     else:
-        result = endpoint.client.chat.completions.create(
-            model=effective_model,
-            temperature=0,
-            max_tokens=1,
-            timeout=endpoint.timeout,
-            messages=[{"role": "user", "content": "ping"}],
-        )
+        result = _chat_completion(endpoint, client_key, effective_model, None, "ping", 1, False, endpoint.timeout)
         if not getattr(result, "choices", None):
             return "leere Antwort"
     return None
@@ -627,6 +662,11 @@ def select_client(
 def get_client_for_call(model: str | None = None, timeout: float = LLM_TIMEOUT):
     """Return the client selected for this run, probing only on first selection."""
     global active_client_key, _active_client_model
+    request = _serving.get()
+    if request is not None:
+        if not request.selected:
+            raise RuntimeError("No configured LLM instance")
+        return CLIENTS[request.selected]["client"], request.selected
     with _active_client_lock:
         if active_client_key is None or _active_client_model != model:
             active_client_key = select_client(model=model, timeout=timeout, keys=_candidate_client_keys())
@@ -648,7 +688,20 @@ def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str
     Report order, probe outcomes and selection on stdout without extra requests.
     If no model works, abort the run with ``RuntimeError``.
     """
-    global active_client_key, _active_client_model
+    global active_client_key, _active_client_model, _remote_preflight
+    if _remote_enabled():
+        with _active_client_lock:
+            identity = (os.environ.get("LLM_SERVICE_URL"), model)
+            if _remote_preflight and _remote_preflight["identity"] == identity:
+                return _remote_preflight["client_key"]
+            _remote_preflight = None
+            _remote_result.set(None)
+            data = _service_request("preflight", {})
+            key = data.get("client_key")
+            if data.get("ok") is not True or not isinstance(key, str) or key not in _request_locks:
+                raise RuntimeError("No available LLM instance on service")
+            _remote_preflight = {**data, "identity": identity}
+            return key
     with _active_client_lock:
         keys = _candidate_client_keys()
         if active_client_key is not None and _active_client_model == model:
@@ -700,7 +753,7 @@ def _fallback_candidates(client_key: str | None) -> list[str]:
         ]
         if candidates:
             return candidates
-        if (order == [PREFERRED, FALLBACK] and client_key == FALLBACK
+        if (not _serving.get() and order == [PREFERRED, FALLBACK] and client_key == FALLBACK
                 and not CLIENTS[PREFERRED].get("disabled") and not independent_decisions_enabled()):
             return [PREFERRED]
         return []
@@ -730,7 +783,11 @@ def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | Non
     try:
         return invoke(client_key, client_obj, model)
     except Exception as e:
-        print(f"LLM call failed on {client_key} (url={_client_url_for_log(client_key)}){label}: {e}. Trying fallback...")
+        _plot_log(f"LLM call failed on {client_key} (url={_client_url_for_log(client_key)}){label}: {_preflight_error(e)}. Trying fallback...")
+        request = _serving.get()
+        if request and independent and client_key == PREFERRED and CLIENTS[FALLBACK]["endpoint"].available():
+            request.retry_fallback = True
+            raise
         if _is_model_not_found_error(e):
             _mark_model_unavailable(client_key, model)
         last_exc = e
@@ -750,14 +807,14 @@ def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | Non
             alt_model = model_for_client(alt_key, model) or model
             try:
                 response = invoke(alt_key, alt_client, alt_model)
-                if not independent:
+                if not independent and not request:
                     with _active_client_lock:
                         active_client_key = alt_key
                 return response
             except Exception as e2:
                 if _is_model_not_found_error(e2):
                     _mark_model_unavailable(alt_key, alt_model)
-                print(f"Fallback failed{label} on {alt_key} (url={_client_url_for_log(alt_key)}): {e2}")
+                _plot_log(f"Fallback failed{label} on {alt_key} (url={_client_url_for_log(alt_key)}): {_preflight_error(e2)}")
                 last_exc = e2
         raise last_exc
 
@@ -1013,7 +1070,10 @@ def _native_ollama_chat(
 
     response = requests.post(chat_url, json=body, timeout=timeout)
     if not response.ok:
-        raise RuntimeError(f"Ollama /api/chat HTTP {response.status_code}: {response.text}")
+        reason = "model does not support thinking" if (
+            response.status_code == 400 and "does not support thinking" in response.text.lower()
+        ) else f"Ollama /api/chat HTTP {response.status_code}"
+        raise requests.HTTPError(reason, response=response)
     result = response.json()
     message = result.get("message")
     if not isinstance(message, dict) or not isinstance(message.get("content"), str):
@@ -1034,6 +1094,65 @@ def _native_ollama_chat(
         usage=SimpleNamespace(total_tokens=tokens_used),
     )
 
+
+@lru_cache(maxsize=8)
+def _legacy_budget(url: str, model: str) -> BudgetPool:
+    return BudgetPool(url, model, ("ollama",))
+
+
+def _chat_completion(client, key, model, system_prompt, prompt, max_tokens, reasoning, timeout=None):
+    """Meter exactly one wire request (including probes and truncation retries)."""
+    endpoint = client if isinstance(client, ConfiguredEndpoint) else None
+    if endpoint:
+        client = endpoint.client
+        timeout = endpoint.timeout
+        budget = endpoint.budget
+    else:
+        url = CLIENTS.get(key, {}).get("base_url") or str(getattr(client, "base_url", ""))
+        budget = _legacy_budget(url, model or "")
+    ollama = not endpoint or endpoint.api == "ollama"
+    system = _resolve_system_prompt(system_prompt, model) if system_prompt is not None else None
+    estimated = (len(str(prompt)) + len(system or "")) // 3 + max_tokens
+    _, event = budget.acquire(estimated, wait=False)
+    try:
+        if ollama and OLLAMA_NUM_CTX is not None:
+            result = _native_ollama_chat(client, model, system, prompt, max_tokens, reasoning,
+                                         timeout=timeout if timeout is not None else 120)
+        else:
+            options = {}
+            if timeout is not None:
+                options["timeout"] = timeout
+            if ollama and reasoning and LLM_REASONING_EFFORT:
+                options["reasoning_effort"] = LLM_REASONING_EFFORT
+            messages = [{"role": "system", "content": system}] if system is not None else []
+            messages.append({"role": "user", "content": prompt})
+            result = client.chat.completions.create(
+                model=model, temperature=0, max_tokens=max_tokens, messages=messages, **options,
+            )
+    except Exception as exc:
+        response = getattr(exc, "response", None)
+        status = getattr(exc, "status_code", None) or getattr(response, "status_code", None)
+        if status == 429:
+            headers = getattr(response, "headers", {}) or {}
+            budget.rate_limited(headers.get("Retry-After"), event=event)
+        else:
+            budget.release(event)
+        raise
+    usage = getattr(result, "usage", None)
+    tokens = usage.get("total_tokens") if isinstance(usage, dict) else getattr(usage, "total_tokens", None)
+    if type(tokens) is int:
+        budget.record_tokens(event, tokens)
+    if system is not None and (endpoint or _serving.get()):
+        choice = result.choices[0]
+        if _serving.get() and getattr(choice, "finish_reason", None) not in ("stop", "length"):
+            raise ValueError("invalid finish reason")
+        if getattr(choice, "finish_reason", None) == "stop":
+            match = re.search(r"Score:\s*([0-9.]+)", _choice_content(choice))
+            if match is None or not 0 <= float(match.group(1)) <= 1:
+                raise ValueError("invalid score")
+    return result
+
+
 def run_llm(
     model,
     system_prompt: str | Callable[[str | None], str],
@@ -1042,6 +1161,8 @@ def run_llm(
 ):
     """Run a plot request, reporting the actual model even after a non-sticky fallback."""
     global _REASONING_EFFORT_SUPPORTED
+    request = _serving.get()
+    reasoning = request.reasoning if request else _REASONING_EFFORT_SUPPORTED
     _comparison_client.set(None)
     t0 = time.perf_counter()
     # Reuse the instance selected for this run; only actual request failures trigger fallback.
@@ -1053,73 +1174,14 @@ def run_llm(
 
     def _call(use_reasoning_effort: bool):
         def call_fn(c, m):
-            if isinstance(c, ConfiguredEndpoint):
-                if c.api in DECISION_PROTOCOLS:
-                    if (client_key == PREFERRED and comparison_client_key() == FALLBACK
-                            and independent_decisions_enabled()):
-                        return c.decisions(prompt, on_request=_on_fallback.get())
-                    return c.decisions(prompt)
-                estimated = max(1, (len(str(prompt)) + len(_resolve_system_prompt(system_prompt, m))) // 3 + max_tokens)
-                event = c.reserve(estimated)
-                try:
-                    if c.api == "ollama" and OLLAMA_NUM_CTX is not None:
-                        result = _native_ollama_chat(
-                            c.client, m, system_prompt, prompt, max_tokens,
-                            use_reasoning_effort and _REASONING_EFFORT_SUPPORTED,
-                            timeout=c.timeout,
-                        )
-                    else:
-                        options = {}
-                        if c.api == "ollama" and use_reasoning_effort and LLM_REASONING_EFFORT and _REASONING_EFFORT_SUPPORTED:
-                            options["reasoning_effort"] = LLM_REASONING_EFFORT
-                        result = c.client.chat.completions.create(
-                            model=m, temperature=0, max_tokens=max_tokens, timeout=c.timeout,
-                            messages=[
-                                {"role": "system", "content": _resolve_system_prompt(system_prompt, m)},
-                                {"role": "user", "content": prompt},
-                            ],
-                            **options,
-                        )
-                    choice = result.choices[0]
-                    if getattr(choice, "finish_reason", None) == "stop":
-                        match = re.search(r"Score:\s*([0-9.]+)", _choice_content(choice))
-                        if match is None:
-                            raise ValueError("missing score")
-                        value = float(match.group(1))
-                        if not math.isfinite(value) or not 0 <= value <= 1:
-                            raise ValueError("invalid score")
-                except PromptConfigurationError:
-                    raise
-                except Exception as exc:
-                    if getattr(exc, "status_code", None) == 429:
-                        headers = getattr(getattr(exc, "response", None), "headers", {}) or {}
-                        c.rate_limited(headers.get("Retry-After"))
-                    if c.api == "ollama" and "does not support thinking" in str(exc).lower():
-                        raise RuntimeError("model does not support thinking") from None
-                    raise RuntimeError(f"Configured {c.api} request failed ({type(exc).__name__})") from None
-                usage = getattr(result, "usage", None)
-                tokens = getattr(usage, "total_tokens", None)
-                if isinstance(tokens, int):
-                    c.record_tokens(event, tokens)
-                return result
-            if OLLAMA_NUM_CTX is not None:
-                return _native_ollama_chat(
-                    c, m, system_prompt, prompt, max_tokens,
-                    use_reasoning_effort and _REASONING_EFFORT_SUPPORTED,
-                )
-            extra = {}
-            if use_reasoning_effort and LLM_REASONING_EFFORT and _REASONING_EFFORT_SUPPORTED:
-                extra["reasoning_effort"] = LLM_REASONING_EFFORT
-            return c.chat.completions.create(
-                model=m,
-                temperature=0,
-                max_tokens=max_tokens,
-                messages=[
-                    {"role": "system", "content": _resolve_system_prompt(system_prompt, m)},
-                    {"role": "user", "content": prompt},
-                ],
-                **extra,
-            )
+            key = comparison_client_key() or client_key
+            if isinstance(c, ConfiguredEndpoint) and c.api in DECISION_PROTOCOLS:
+                if client_key == PREFERRED and key == FALLBACK and independent_decisions_enabled():
+                    return c.decisions(prompt, on_request=_on_fallback.get())
+                return c.decisions(prompt)
+            return _chat_completion(c, key, m, system_prompt, prompt, max_tokens,
+                                    use_reasoning_effort and reasoning)
+
         return _llm_call_with_client_fallback(
             client_obj,
             client_key,
@@ -1136,9 +1198,12 @@ def run_llm(
         # Nicht-Thinking-Modelle (z. B. llama3:8b-instruct) lehnen `reasoning_effort`
         # mit HTTP 400 ab. Dann den Parameter global abschalten und einmal ohne ihn
         # wiederholen — so bleibt OLLAMA_REASONING_EFFORT gefahrlos setzbar.
-        if LLM_REASONING_EFFORT and _REASONING_EFFORT_SUPPORTED and "does not support thinking" in str(e).lower():
-            _REASONING_EFFORT_SUPPORTED = False
-            print(
+        if LLM_REASONING_EFFORT and reasoning and "does not support thinking" in str(e).lower():
+            if request:
+                request.reasoning = False
+            else:
+                _REASONING_EFFORT_SUPPORTED = False
+            _plot_log(
                 f"WARN Modell {effective_model!r} unterstützt kein Thinking — "
                 f"OLLAMA_REASONING_EFFORT={LLM_REASONING_EFFORT!r} wird für diesen Lauf ignoriert"
             )
@@ -1148,19 +1213,19 @@ def run_llm(
                 raise
             except Exception as e2:
                 elapsed = time.perf_counter() - t0
-                return "", f"error: {type(e2).__name__}: {e2}", 0, elapsed, effective_model
+                return "", f"error: {_preflight_error(e2)}", 0, elapsed, effective_model
         else:
             elapsed = time.perf_counter() - t0
-            return "", f"error: {type(e).__name__}: {e}", 0, elapsed, effective_model
+            return "", f"error: {_preflight_error(e)}", 0, elapsed, effective_model
 
     try:
         choice = response.choices[0]
         content = _choice_content(choice)
         finish_reason = getattr(choice, "finish_reason", None)
-    except Exception as e:
+    except Exception:
         elapsed = time.perf_counter() - t0
-        print(f"LLM response parsing failed: {e} (elapsed {elapsed:.3f}s)")
-        return "", f"error: {type(e).__name__}: {e}", 0, elapsed, effective_model
+        _plot_log(f"LLM response parsing failed (elapsed {elapsed:.3f}s)")
+        return "", "error: Invalid response", 0, elapsed, effective_model
 
     # extract token usage if available
     tokens_used = None
@@ -1178,14 +1243,14 @@ def run_llm(
     elapsed = time.perf_counter() - t0
     deep_score = None
     if finish_reason == "length":
-        print(f"Warning: Response was cut off due to max_tokens limit (model: {model}, max_tokens: {max_tokens})")
+        _plot_log(f"Warning: Response was cut off due to max_tokens limit (model: {model}, max_tokens: {max_tokens})")
         content += " [TRUNCATED]"
     elif finish_reason == "stop":
         deep_score, _ = extract_score_and_expl(content)
     used = comparison_client_key() or client_key
     effective_model = model_for_client(used, model) or effective_model
     used_url = _client_url_for_log(used)
-    print(f"LLM model={effective_model} (requested={model}) used={used} url={used_url} elapsed={elapsed:.3f}s tokens passed={max_tokens} tokens used={tokens_used} finish={finish_reason} result={deep_score}")
+    _plot_log(f"LLM model={effective_model} (requested={model}) used={used} url={used_url} elapsed={elapsed:.3f}s tokens passed={max_tokens} tokens used={tokens_used} finish={finish_reason} result={deep_score}")
     return content, finish_reason, (tokens_used or 0), elapsed, effective_model
 
 
@@ -1230,7 +1295,7 @@ def run_llm_with_retries(
         # Angezeigt wird das Modell der gewählten Instanz, sonst nennt die Zeile
         # ein Rollen-Modell, das auf dieser Instanz gar nicht läuft.
         call_model = model_for_client(call_client_key, model) or model
-        print(f"Calling LLM {call_model} on {call_client_key} with max_tokens={current}")
+        _plot_log(f"Calling LLM {call_model} on {call_client_key} with max_tokens={current}")
         raw, finish, tokens_used, elapsed_call, model_name = run_llm(model, system_prompt, prompt, max_tokens=current)
         last_tokens = current
         # propagate unexpected None
@@ -1260,7 +1325,7 @@ def run_llm_with_retries(
                 return raw, finish, (tokens_used or current)
 
             # use increased tokens and retry
-            print(f"Retrying llm model {model} attempt={attempt+1} with increased max_tokens: {naechstes} (previous finish_reason: {finish}, last_call_elapsed={elapsed_call:.3f}s, last_tokens={last_tokens})")
+            _plot_log(f"Retrying llm model {model} attempt={attempt+1} with increased max_tokens: {naechstes} (previous finish_reason: {finish}, last_call_elapsed={elapsed_call:.3f}s, last_tokens={last_tokens})")
             attempt += 1
             current = int(naechstes)
             continue
@@ -1305,7 +1370,9 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
             _deep_prompt_for_model,
             prompt,
             step=100,
-            max_tokens_cap=max(1000, int(getattr(cfg, "max_tokens_deep", max_tokens_deep_expl) or max_tokens_deep_expl) * 2),
+            max_tokens_cap=min(8192 if _serving.get() else math.inf, max(
+                1000, int(getattr(cfg, "max_tokens_deep", max_tokens_deep_expl) or max_tokens_deep_expl) * 2,
+            )),
             cfg=cfg,
         )
         t_elapsed_deep = time.perf_counter() - t_start_deep
@@ -1315,7 +1382,7 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
     except PromptConfigurationError:
         raise
     except Exception as e:
-        return 0.0, f"LLM error: {e}"
+        return 0.0, f"LLM error: {_preflight_error(e)}"
 
     # --- Step 3: Erklärung zusammenfassen ---
     used_instance = comparison_client_key()
@@ -1332,6 +1399,108 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
     return deep_score, explanation
 
 
+def _plot_source(key: str | None) -> dict[str, Any]:
+    info = CLIENTS.get(key or "", {})
+    return {
+        "client_key": key,
+        "url": _client_url_for_log(key) if key else None,
+        "model": model_for_client(key, DEEPMODEL) if key else None,
+        "api": getattr(info.get("endpoint"), "api", "ollama") if key else None,
+    }
+
+
+def handle_plot(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Handle a single service request. Never retain submitted plots on the server."""
+    if not isinstance(payload, dict) or operation not in ("plot", "preflight"):
+        raise ValueError("Invalid plot operation")
+    request = _PlotRequest()
+    context = _serving.set(request)
+    previous = _comparison_client.set(None)
+    try:
+        keys = _candidate_client_keys()
+        if operation == "preflight":
+            if payload:
+                raise ValueError("Unexpected preflight options")
+            _preflight_log("Reihenfolge: " + " -> ".join(_preflight_label(k, DEEPMODEL) for k in keys))
+            key = select_client(model=DEEPMODEL, keys=keys, preflight=True)
+            if key:
+                _preflight_log(f"Gewählt: {_preflight_label(key, DEEPMODEL)} (erster erfolgreicher Kandidat)")
+            else:
+                _preflight_log("Abbruch: Kein Kandidat hat die Prüfung bestanden.")
+            return {**_plot_source(key), "ok": key is not None, "logs": request.logs,
+                    "independent": independent_decisions_enabled()}
+
+        nfo, txt = payload.get("nfo"), payload.get("txt")
+        tokens = payload.get("max_tokens_deep", max_tokens_deep_expl)
+        fallback = payload.get("fallback_only", False)
+        role = payload.get("role")
+        if (payload.keys() - {"nfo", "txt", "max_tokens_deep", "fallback_only", "role"}
+                or not isinstance(nfo, str) or not isinstance(txt, str)
+                or type(tokens) is not int or not 1 <= tokens <= 8192
+                or type(fallback) is not bool
+                or ("role" in payload and (role not in (LOCAL_PREFERRED, LOCAL_FALLBACK) or fallback))):
+            raise ValueError("Invalid plot parameters")
+        candidates = [k for k in keys if not CLIENTS[k].get("disabled") and CLIENTS[k].get("client") is not None]
+        request.selected = FALLBACK if fallback else role or next(iter(candidates), None)
+        if request.selected and request.selected not in candidates:
+            raise ValueError("Unavailable plot role")
+        cfg = RunConfig(max_tokens_deep=tokens)
+        try:
+            score, explanation = smart_compare(nfo, txt, cfg)
+        except PromptConfigurationError:
+            score, explanation = 0.0, "LLM error: Missing prompt"
+        if request.retry_fallback:
+            return {"retry_fallback": True, "logs": request.logs}
+        return {**_plot_source(comparison_client_key()), "logs": request.logs,
+                "score": score, "explanation": explanation, "max_tokens_deep": cfg.max_tokens_deep}
+    finally:
+        _comparison_client.reset(previous)
+        _serving.reset(context)
+
+
+def _service_request(operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        result = llm_client.request(operation, payload)
+    except RuntimeError:
+        raise RuntimeError(f"LLM service {operation} failed") from None
+    for line in result.get("logs", []):
+        _plot_log(line)
+    return result
+
+
+def _remote_compare(nfo: str, txt: str, cfg: RunConfig) -> tuple[float, str]:
+    _comparison_client.set(None)
+    _remote_result.set(None)
+    payload = {"nfo": nfo, "txt": txt, "max_tokens_deep": cfg.max_tokens_deep}
+    selected = (_remote_preflight or {}).get("client_key")
+    if selected == FALLBACK:
+        payload["fallback_only"] = True
+    elif selected in (LOCAL_PREFERRED, LOCAL_FALLBACK):
+        payload["role"] = selected
+    try:
+        data = _service_request("plot", payload)
+        # A regular JSON POST cannot signal halfway through a provider chain.
+        # Only a failed primary can release the ordered scan for lookahead.
+        if data.get("retry_fallback") is True and selected in (None, PREFERRED):
+            notify = _on_fallback.get()
+            if notify:
+                notify()
+            data = _service_request("plot", {**payload, "fallback_only": True})
+    except RuntimeError:
+        return 0.0, "LLM error: Plot service unavailable"
+    score, explanation = data.get("score"), data.get("explanation")
+    tokens = data.get("max_tokens_deep", cfg.max_tokens_deep)
+    key = data.get("client_key")
+    if (type(score) not in (int, float) or not 0 <= score <= 1 or not isinstance(explanation, str)
+            or type(tokens) is not int or not 1 <= tokens <= 8192
+            or (key is not None and (not isinstance(key, str) or key not in _request_locks))):
+        return 0.0, "LLM error: Invalid plot service response"
+    cfg.max_tokens_deep = tokens
+    _comparison_client.set(key)
+    _remote_result.set({k: data.get(k) for k in ("client_key", "url", "model", "api")})
+    return score, explanation
+
+
 def _smart_compare_cache_key(nfo: str | None, txt: str | None, cfg: RunConfig | None = None) -> tuple[Any, ...]:
     """Build a stable key for smart_compare reuse.
 
@@ -1343,6 +1512,10 @@ def _smart_compare_cache_key(nfo: str | None, txt: str | None, cfg: RunConfig | 
     txt_text = txt or ""
     nfo_hash = hashlib.sha256(nfo_text.encode("utf-8", errors="surrogatepass")).hexdigest()
     txt_hash = hashlib.sha256(txt_text.encode("utf-8", errors="surrogatepass")).hexdigest()
+    if _remote_enabled():
+        selection = _remote_preflight or {}
+        return ("service", os.environ.get("LLM_SERVICE_URL"), selection.get("client_key"),
+                selection.get("model"), cfg.max_tokens_deep, nfo_hash, txt_hash)
     client_keys = tuple(
         key for key in _candidate_client_keys()
         if not (CLIENTS.get(key) or {}).get("disabled")
@@ -1393,6 +1566,7 @@ def smart_compare_cached(nfo, txt, cfg: RunConfig | None = None):
         cached = SMART_COMPARE_CACHE.get(key)
         if cached is not None and cached["nfo_text"] == nfo_text and cached["txt_text"] == txt_text:
             _comparison_client.set(cached["client_key"])
+            _remote_result.set(cached.get("source"))
             return cached["score"], cached["explanation"]
         pending = _pending_comparisons.get(pending_key)
         owner = pending is None
@@ -1403,16 +1577,19 @@ def smart_compare_cached(nfo, txt, cfg: RunConfig | None = None):
     if not owner:
         result = pending.result()
         _comparison_client.set(result["client_key"])
+        _remote_result.set(result.get("source"))
         return result["score"], result["explanation"]
 
     try:
-        score, explanation = smart_compare(nfo_text, txt_text, cfg)
+        compare = _remote_compare if _remote_enabled() else smart_compare
+        score, explanation = compare(nfo_text, txt_text, cfg)
         result = {
             "nfo_text": nfo_text,
             "txt_text": txt_text,
             "score": score,
             "explanation": explanation,
             "client_key": comparison_client_key(),
+            "source": _remote_result.get(),
         }
         if not (isinstance(explanation, str) and explanation.startswith("LLM error:")):
             with _smart_compare_cache_lock:
@@ -1464,7 +1641,8 @@ def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, p
     inst_text = f" Used Instance: {used_instance}" if used_instance else ""
     url_text = f" Used URL: {_client_url_for_log(used_instance)}" if used_instance else ""
     endpoint = (CLIENTS.get(used_instance) or {}).get("endpoint")
-    api_text = f" Used API: {endpoint.api}" if isinstance(endpoint, ConfiguredEndpoint) else ""
+    api = _provenance(used_instance).get("api") or getattr(endpoint, "api", None)
+    api_text = f" Used API: {api}" if api else ""
     model_text = f" Used Model: {used_model}" if used_model else ""
     if FASTMODEL:
         header = "Datum: " + datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " Fast Model: " + (FASTMODEL or "") + " Requested Deep Model: " + (DEEPMODEL or "") + inst_text + url_text + api_text + model_text + "\n"
@@ -2159,7 +2337,7 @@ def compare_nfo_with_external(
                 instance_match = re.search(r"^Deep instance used: (\S+)$", explanation or "", re.MULTILINE)
                 if instance_match:
                     used_instance = instance_match.group(1)
-                elif independent_decisions_enabled():
+                elif _remote_enabled() or independent_decisions_enabled():
                     used_instance = plot_report_used_instance if precomputed else comparison_client_key()
                 else:
                     used_instance = active_client_key

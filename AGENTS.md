@@ -81,6 +81,14 @@ generell und gehört ausschließlich hierher.
 
 ## 3. LLM-Client-Architektur (movie_metadata/llm.py)
 
+- Service consumers set only `LLM_SERVICE_URL`. Do not retry failed service
+  requests directly against providers. Service operations accept data only;
+  never read a client-supplied path, execute client callbacks or reveal keys.
+- Configure `LLM_BUDGET_DB` on the service before startup. Use BudgetPool for
+  every inference request, including preflight and retries. Reserve before
+  sending, reconcile actual usage, and record 429 cooldowns atomically. Never
+  hold a database transaction while waiting for the network or a quota window.
+
 - Optional `LLM_DECISION_*` configures explicit primary/fallback endpoints with
   `API=decisions|systemone|openai|ollama`. Explicit endpoints are primary; the local
   `OLLAMA_*` instances remain available as the fallback chain
@@ -104,7 +112,7 @@ generell und gehört ausschließlich hierher.
 - A typed decision returns a same-film probability, used directly as the plot
   score; existing thresholds are not yet calibrated for that model. Its typed
   question does not use a model-specific text prompt. Endpoint rate counters
-  are process-local and protected by a lock; provider-side quotas remain
+  are shared through SQLite when configured, otherwise process-local; provider-side quotas remain
   authoritative.
 - Decisions endpoints accept an optional `API_KEY_1` under either prefix for a
   second independent project. Apply the same limits separately per key, rotate
