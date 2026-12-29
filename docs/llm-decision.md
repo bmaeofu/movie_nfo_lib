@@ -10,7 +10,7 @@ existing Ollama selection and fallback remain unchanged. With explicit
 decision configuration, the explicit endpoint is primary; the local `OLLAMA_*`
 instances configured in `OLLAMA_BASE_URL`/`OLLAMA_MODEL` and
 `OLLAMA_BASE_URL_FALLBACK`/`OLLAMA_MODEL_FALLBACK` remain the fallback chain
-(`PREFERRED -> LOCAL_PREFERRED -> LOCAL_FALLBACK -> FALLBACK`). Primary and
+(`PREFERRED -> FALLBACK -> LOCAL_PREFERRED -> LOCAL_FALLBACK`). Primary and
 optional fallback can each use `decisions`, `openai` (OpenAI-compatible chat
 completions) or `ollama`. No cloud endpoint is added automatically. Both
 explicit models must be configured explicitly.
@@ -84,8 +84,8 @@ functional before processing:
   completion ping.
 
 The first functional candidate in the chain is pinned for the run. If the
-decisions endpoint fails its preflight, the local Ollama primary is checked,
-then the local Ollama fallback; if none is functional,
+primary fails, the configured decision fallback is checked next. Only if
+neither is available are the local Ollama primary and fallback tried. If none works,
 `ensure_llm_preflight()` raises `RuntimeError` and the caller aborts before
 processing. Callers must still enable plot similarity and call
 `ensure_llm_preflight()` before processing.

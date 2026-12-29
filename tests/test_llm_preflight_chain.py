@@ -130,6 +130,52 @@ def test_decision_preflight_is_a_real_request_and_primary_wins(monkeypatch):
     assert probes == []
 
 
+@pytest.mark.parametrize("fallback_ok", [True, False])
+@pytest.mark.parametrize("phase", ["preflight", "runtime"])
+def test_decision_fallback_precedes_local_ollama(monkeypatch, fallback_ok, phase):
+    primary = _install_chain(monkeypatch)
+    fallback = load_configured_endpoints({
+        "LLM_DECISION_API": "decisions",
+        "LLM_DECISION_BASE_URL": "https://fallback.example/v1beta",
+        "LLM_DECISION_MODEL": "gemini-decision-1",
+        "LLM_DECISION_API_KEY": "fallback-secret",
+    })[0]
+    monkeypatch.setitem(llm.CLIENTS, llm.FALLBACK, {
+        "base_url": fallback.base_url, "model": fallback.model,
+        "client": fallback, "endpoint": fallback,
+    })
+    calls = []
+
+    def attempt(model):
+        calls.append(model)
+        return model == "local-primary-model" or (model == fallback.model and fallback_ok)
+
+    if phase == "preflight":
+        probes = _configure_local_probe(monkeypatch, {"http://local-primary:11434/v1"})
+
+        def post(url, json, headers, timeout):
+            return _response(200, _answer()) if attempt(json["model"]) else _response(503)
+
+        monkeypatch.setattr(llm.requests, "post", post)
+        selected = llm.ensure_llm_preflight(primary.model)
+        assert selected == (llm.FALLBACK if fallback_ok else llm.LOCAL_PREFERRED)
+        calls.extend(model for _, model in probes)
+    else:
+        monkeypatch.setattr(llm, "is_instance_available", lambda *a, **kw: True)
+        monkeypatch.setitem(llm.CLIENTS[llm.LOCAL_PREFERRED], "client", object())
+
+        def call(client, model):
+            if not attempt(model):
+                raise RuntimeError("provider unavailable")
+            return model
+
+        result = llm._llm_call_with_client_fallback(primary, llm.PREFERRED, primary.model, call)
+        assert result == (fallback.model if fallback_ok else "local-primary-model")
+    expected = [primary.model, fallback.model]
+    if not fallback_ok:
+        expected.append("local-primary-model")
+    assert calls == expected
+
 def test_decision_preflight_failure_falls_back_to_local_primary(monkeypatch):
     _install_chain(monkeypatch)
     probes = _configure_local_probe(

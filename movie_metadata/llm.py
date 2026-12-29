@@ -122,11 +122,10 @@ def _candidate_client_keys() -> tuple[str, ...]:
     """Configured endpoint keys in preflight order.
 
     With only legacy Ollama variables this is the historical preferred/fallback
-    pair. Explicit ``LLM_DECISION_*`` endpoints are primary, followed by the
-    local Ollama primary and its fallback, then any explicit decision fallback.
+    pair. Both explicit endpoints precede the local Ollama chain.
     """
     ordered: list[str] = []
-    for key in (PREFERRED, LOCAL_PREFERRED, LOCAL_FALLBACK, FALLBACK):
+    for key in (PREFERRED, FALLBACK, LOCAL_PREFERRED, LOCAL_FALLBACK):
         if key in CLIENTS and key not in ordered:
             ordered.append(key)
     for key in CLIENTS:
@@ -544,10 +543,8 @@ def get_client_for_call(model: str | None = None, timeout: float = LLM_TIMEOUT):
 def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str:
     """Preflight the configured chain and pin the first functional instance.
 
-    With explicit ``LLM_DECISION_*`` endpoints the decision model is primary;
-    on a negative preflight the local Ollama instances are tried in order,
-    including ``OLLAMA_MODEL_FALLBACK`` on the fallback instance. Without any
-    functional endpoint/model the run aborts with ``RuntimeError``.
+    Try the explicit primary and fallback before either local Ollama instance.
+    If no model works, abort the run with ``RuntimeError``.
     """
     global active_client_key, _active_client_model
     with _active_client_lock:
