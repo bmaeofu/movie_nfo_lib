@@ -83,8 +83,8 @@ credentials by number only. Other API types do not use the second key.
 
 When neither key can serve a non-waiting request, the remaining fallback chain
 is tried. A 429 temporarily cools down only that key, using `Retry-After`
-seconds when supplied, otherwise 60 seconds. Selection stays on the successful
-fallback as in the existing run-level selection. The local RPM/TPM/RPD
+seconds when supplied, otherwise 60 seconds. By default, selection stays on
+the successful fallback for the rest of the run. The local RPM/TPM/RPD
 accounting is per endpoint, key and process, uses a rolling 24-hour day and
 estimated input tokens, and is lost on restart. It cannot coordinate other
 consumers or enforce provider-wide or project-wide limits. Provider responses
@@ -109,6 +109,32 @@ neither is available are the local Ollama primary and fallback tried. If none wo
 `ensure_llm_preflight()` raises `RuntimeError` and the caller aborts before
 processing. Callers must still enable plot similarity and call
 `ensure_llm_preflight()` before processing.
+
+## Independent Decisions quotas
+
+Set `LLM_DECISION_INDEPENDENT_QUOTAS=1` only if the two explicit Decisions
+endpoints have independent quotas. `true`, `yes` and `on` also work, regardless
+of case. The switch has no effect if either endpoint is missing or uses another
+API. It does not create quota or change the configured limits.
+
+Each uncached comparison starts with the first endpoint that passed preflight.
+A runtime failure does not change that selection. After a successful primary
+preflight, the primary gets the next comparison even if the previous one needed
+the fallback. Endpoints that failed preflight stay excluded. A valid probability,
+including zero, ends the request. The secondary never receives a comparison
+just because the primary is busy. Local Ollama is tried only after both
+Decisions endpoints fail or are unavailable.
+
+An ordered scanner can use `plot_comparison_scope(on_fallback, before_write)`
+per recording. `on_fallback` fires when a primary request has failed or lacked
+capacity and the secondary has reserved quota to send the request. The scanner
+can then start another recording on the primary. Requests to the same endpoint
+remain serial. Concurrent identical comparisons share a result; cache hits do
+not trigger `on_fallback`. `comparison_client_key()` returns the actual client
+for the comparison, including on cache hits, rather than the run selection.
+The library calls `before_plot_write()` before opening a `.plot.txt` report.
+Call it before other recording writes to use the same ordering barrier. It
+does nothing outside the scope.
 
 ## Comparing existing reports
 

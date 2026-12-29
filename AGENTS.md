@@ -84,9 +84,17 @@ generell und gehört ausschließlich hierher.
 - Optional `LLM_DECISION_*` configures explicit primary/fallback endpoints with
   `API=decisions|openai|ollama`. Explicit endpoints are primary; the local
   `OLLAMA_*` instances remain available as the fallback chain
-  (`PREFERRED -> LOCAL_PREFERRED -> LOCAL_FALLBACK -> FALLBACK`). Existing
+  (`PREFERRED -> FALLBACK -> LOCAL_PREFERRED -> LOCAL_FALLBACK`). Existing
   `OLLAMA_*`-only setups remain unchanged (`PREFERRED -> FALLBACK`). See
   `docs/llm-decision.md` for quota, cloud privacy and preflight semantics.
+- `LLM_DECISION_INDEPENDENT_QUOTAS=1|true|yes|on` requires two explicit
+  Decisions endpoints. Keep the preflight selection across runtime failures,
+  never load-balance or fall back on a valid low score. Default mode still
+  pins a successful fallback. Serialize each endpoint separately. Notify
+  `plot_comparison_scope` only after reserving quota for an actual primary
+  to secondary fallback, never on a key switch, preflight or cache hit.
+  `comparison_client_key()` tracks the actual client per context. Use
+  `before_plot_write()` before report or consumer writes, outside request locks.
 - Google Decisions returns a same-film probability, used directly as the plot
   score; existing thresholds are not yet calibrated for that model. Its typed
   question does not use a model-specific text prompt. Endpoint rate counters
@@ -165,6 +173,8 @@ folgende Aufrufe davon profitieren.
 ## 4. Caching (NICHT UMGEHEN)
 
 - `SMART_COMPARE_CACHE`: dedupliziert identische `smart_compare()`-Aufrufe (strikter Identitäts-Key). Aufrufer MÜSSEN `smart_compare_cached()` nutzen, nie roh `smart_compare()`.
+- Concurrent identical comparisons share in-flight results, including client
+  provenance. Never cache LLM errors or wait under the shared cache lock.
 - `evaluated_candidates` (in der Kandidaten-Suche): cached bereits bewertete TMDb-IDs über Jahr-Fallback-Iterationen. NIE eine bereits bewertete Kandidaten-ID neu abrufen/bewerten.
 
 ## 5. Relaxed-Fallback-Pfad (candidates.py)

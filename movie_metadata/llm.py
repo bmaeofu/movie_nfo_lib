@@ -11,7 +11,10 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from concurrent.futures import Future
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from functools import lru_cache
 from importlib.resources import files
@@ -223,6 +226,55 @@ UNAVAILABLE_MODELS_BY_CLIENT: dict[str, set[str]] = {}
 VERIFIED_MODELS_BY_CLIENT: dict[str, set[str]] = {}
 SMART_COMPARE_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _smart_compare_cache_lock: threading.RLock = threading.RLock()
+_pending_comparisons: dict[tuple[Any, ...], Future[dict[str, Any]]] = {}
+_request_locks = MappingProxyType({
+    key: threading.RLock() for key in (PREFERRED, FALLBACK, LOCAL_PREFERRED, LOCAL_FALLBACK)
+})
+_comparison_client: ContextVar[str | None] = ContextVar("comparison_client", default=None)
+_on_fallback: ContextVar[Callable[[], None] | None] = ContextVar("on_fallback", default=None)
+_before_write: ContextVar[Callable[[], None] | None] = ContextVar("before_write", default=None)
+
+
+def independent_decisions_enabled() -> bool:
+    """Enable independent quotas only for an explicitly configured Decisions pair."""
+    if os.environ.get("LLM_DECISION_INDEPENDENT_QUOTAS", "").strip().lower() not in {
+        "1", "true", "yes", "on",
+    }:
+        return False
+    for key in (PREFERRED, FALLBACK):
+        info = CLIENTS.get(key, {})
+        endpoint = info.get("endpoint")
+        if info.get("disabled") or not isinstance(endpoint, ConfiguredEndpoint) or endpoint.api != "decisions":
+            return False
+    return True
+
+
+@contextmanager
+def plot_comparison_scope(
+    on_fallback: Callable[[], None], before_write: Callable[[], None],
+) -> Iterator[None]:
+    """Bind recording-local fallback notification, write barrier and provenance."""
+    client = _comparison_client.set(None)
+    notification = _on_fallback.set(on_fallback)
+    barrier = _before_write.set(before_write)
+    try:
+        yield
+    finally:
+        _before_write.reset(barrier)
+        _on_fallback.reset(notification)
+        _comparison_client.reset(client)
+
+
+def comparison_client_key() -> str | None:
+    """Return the last comparison's actual endpoint in this context, including hits."""
+    return _comparison_client.get()
+
+
+def before_plot_write() -> None:
+    """Wait for this recording's turn to write, if an ordered scan is active."""
+    barrier = _before_write.get()
+    if barrier is not None:
+        barrier()
 
 
 # ---------------------------------------------------------------------------
@@ -588,7 +640,7 @@ def _fallback_candidates(client_key: str | None) -> list[str]:
         ]
         if candidates:
             return candidates
-        if order == [PREFERRED, FALLBACK] and client_key == FALLBACK:
+        if order == [PREFERRED, FALLBACK] and client_key == FALLBACK and not independent_decisions_enabled():
             return [PREFERRED]
         return []
     other = FALLBACK if client_key == PREFERRED else PREFERRED
@@ -600,13 +652,22 @@ def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | Non
 
     `call_fn(client_obj, model)` erhält das **instanz-eigene** Modell; beim
     Wechsel auf eine Alternativ-Instanz wird es erneut aufgelöst, damit dort das
-    passende Modell verwendet wird.
+    passende Modell verwendet wird. Independent quotas preserve the preflight
+    selection and serialize each endpoint, not the entire fallback chain.
     """
     global active_client_key
+    independent = independent_decisions_enabled()
+
+    def invoke(key: str, client: Any, requested: str | None) -> Any:
+        _comparison_client.set(key)
+        if independent:
+            with _request_locks[key]:
+                return call_fn(client, requested)
+        return call_fn(client, requested)
 
     label = f" in {caller_name}" if caller_name else ""
     try:
-        return call_fn(client_obj, model)
+        return invoke(client_key, client_obj, model)
     except Exception as e:
         print(f"LLM call failed on {client_key} (url={_client_url_for_log(client_key)}){label}: {e}. Trying fallback...")
         if _is_model_not_found_error(e):
@@ -627,9 +688,10 @@ def _llm_call_with_client_fallback(client_obj, client_key: str, model: str | Non
                 continue
             alt_model = model_for_client(alt_key, model) or model
             try:
-                response = call_fn(alt_client, alt_model)
-                with _active_client_lock:
-                    active_client_key = alt_key
+                response = invoke(alt_key, alt_client, alt_model)
+                if not independent:
+                    with _active_client_lock:
+                        active_client_key = alt_key
                 return response
             except Exception as e2:
                 if _is_model_not_found_error(e2):
@@ -917,7 +979,9 @@ def run_llm(
     prompt,
     max_tokens=400,
 ):
+    """Run a plot request, reporting the actual model even after a non-sticky fallback."""
     global _REASONING_EFFORT_SUPPORTED
+    _comparison_client.set(None)
     t0 = time.perf_counter()
     # Reuse the instance selected for this run; only actual request failures trigger fallback.
     client_obj, client_key = get_client_for_call(model=model, timeout=LLM_TIMEOUT)
@@ -930,6 +994,9 @@ def run_llm(
         def call_fn(c, m):
             if isinstance(c, ConfiguredEndpoint):
                 if c.api == "decisions":
+                    if (client_key == PREFERRED and comparison_client_key() == FALLBACK
+                            and independent_decisions_enabled()):
+                        return c.decisions(prompt, on_request=_on_fallback.get())
                     return c.decisions(prompt)
                 estimated = max(1, (len(str(prompt)) + len(_resolve_system_prompt(system_prompt, m))) // 3 + max_tokens)
                 event = c.reserve(estimated)
@@ -1054,7 +1121,7 @@ def run_llm(
         content += " [TRUNCATED]"
     elif finish_reason == "stop":
         deep_score, _ = extract_score_and_expl(content)
-    used = active_client_key or client_key
+    used = comparison_client_key() or client_key
     effective_model = model_for_client(used, model) or effective_model
     used_url = _client_url_for_log(used)
     print(f"LLM model={effective_model} (requested={model}) used={used} url={used_url} elapsed={elapsed:.3f}s tokens passed={max_tokens} tokens used={tokens_used} finish={finish_reason} result={deep_score}")
@@ -1153,6 +1220,7 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
     same-film probability directly on the existing score scale; the existing
     thresholds have not been calibrated for that probability.
     """
+    _comparison_client.set(None)
     prompt = f"""
     NFO:
     {nfo}
@@ -1189,10 +1257,11 @@ def smart_compare(nfo, txt, cfg: RunConfig | None = None):
         return 0.0, f"LLM error: {e}"
 
     # --- Step 3: Erklärung zusammenfassen ---
-    used_model = model_for_client(active_client_key, DEEPMODEL)
+    used_instance = comparison_client_key()
+    used_model = model_for_client(used_instance, DEEPMODEL)
     explanation = (
         f"Deep model used: {used_model}\n"
-        f"Deep instance used: {active_client_key}\n"
+        f"Deep instance used: {used_instance}\n"
         f"Deep model tokens_passed: {cfg.max_tokens_deep}\n"
         f"Deep model explanation: {explanation}\n"
         f"Deep model finish reason: {finish_reason_deep}\n"
@@ -1252,33 +1321,49 @@ def _smart_compare_cache_key(nfo: str | None, txt: str | None, cfg: RunConfig | 
 
 
 def smart_compare_cached(nfo, txt, cfg: RunConfig | None = None):
-    """Run smart_compare with strict reuse for identical compare inputs only."""
+    """Share identical in-flight comparisons and reuse successful scores with provenance."""
     cfg = cfg or RunConfig()
     nfo_text = nfo or ""
     txt_text = txt or ""
     key = _smart_compare_cache_key(nfo_text, txt_text, cfg)
 
+    pending_key = (key, nfo_text, txt_text)
     with _smart_compare_cache_lock:
         cached = SMART_COMPARE_CACHE.get(key)
+        if cached is not None and cached["nfo_text"] == nfo_text and cached["txt_text"] == txt_text:
+            _comparison_client.set(cached["client_key"])
+            return cached["score"], cached["explanation"]
+        pending = _pending_comparisons.get(pending_key)
+        owner = pending is None
+        if pending is None:
+            pending = Future()
+            _pending_comparisons[pending_key] = pending
 
-    if cached is not None:
-        # Even on hash-key hit, require exact text equality before reuse.
-        if cached.get("nfo_text") == nfo_text and cached.get("txt_text") == txt_text:
-            cached_score = cached.get("score")
-            cached_explanation = cached.get("explanation")
-            return cached_score, cached_explanation
+    if not owner:
+        result = pending.result()
+        _comparison_client.set(result["client_key"])
+        return result["score"], result["explanation"]
 
-    score, explanation = smart_compare(nfo_text, txt_text, cfg)
-    if isinstance(explanation, str) and explanation.startswith("LLM error:"):
-        return score, explanation
-    with _smart_compare_cache_lock:
-        SMART_COMPARE_CACHE[key] = {
+    try:
+        score, explanation = smart_compare(nfo_text, txt_text, cfg)
+        result = {
             "nfo_text": nfo_text,
             "txt_text": txt_text,
             "score": score,
             "explanation": explanation,
+            "client_key": comparison_client_key(),
         }
-    return score, explanation
+        if not (isinstance(explanation, str) and explanation.startswith("LLM error:")):
+            with _smart_compare_cache_lock:
+                SMART_COMPARE_CACHE[key] = result
+        pending.set_result(result)
+        return score, explanation
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    finally:
+        with _smart_compare_cache_lock:
+            del _pending_comparisons[pending_key]
 
 
 # ---------------------------------------------------------------------------
@@ -1309,7 +1394,7 @@ def has_meaningful_content(text, min_words=10):
 # ---------------------------------------------------------------------------
 
 def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, plot_nfo=None, plot_txt=None, similarity_score=None, explanation=None, score=None, txt_year=None, nfo_year=None, file_type=None, info_line=None, txt_country_list=None, txt_country_keys=None, log_meta_line=None, description_meta_line=None, used_instance=None, used_model=None):
-    """Write NFO/TXT plot comparison to <nfo>.plot.txt next to the NFO file."""
+    """Write <nfo>.plot.txt after any recording-local write barrier has passed."""
     if not base_path:
         return
     plot_file_path = base_path + ".plot.txt"
@@ -1340,6 +1425,7 @@ def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, p
         except (TypeError, ValueError):
             score_text = "N/A"
 
+    before_plot_write()
     try:
         with open(plot_file_path, "w", encoding="utf-8") as f:
             f.write(header)
@@ -1481,6 +1567,7 @@ def compare_nfo_with_external(
     Score nach Kriterien:
     Jahr +2, Laufzeit +2, Schauspieler +3, Rollen +1, Land +1
     Titel-Similarity: gestaffelt abhängig von Datei-Typ
+    Plot reports prefer provenance from the comparison, not the run's selection.
     """
     cfg = cfg or RunConfig()
 
@@ -2000,16 +2087,23 @@ def compare_nfo_with_external(
                     outfile.write(msg + "\n")
                     log_file.write(msg + "\n")
 
-                if precomputed_plot_similarity_score is not None or precomputed_plot_similarity_explanation is not None:
+                precomputed = precomputed_plot_similarity_score is not None or precomputed_plot_similarity_explanation is not None
+                if precomputed:
                     plot_similarity_score = precomputed_plot_similarity_score
                     explanation = precomputed_plot_similarity_explanation or ""
                     if precomputed_plot_similarity_status:
                         plot_similarity_status = precomputed_plot_similarity_status
                 else:
                     plot_similarity_score, explanation = smart_compare_cached(plot_nfo, plot_txt, cfg)
-                    instance_match = re.search(r"^Deep instance used: (\S+)$", explanation or "", re.MULTILINE)
-                    used_inst = instance_match.group(1) if instance_match else active_client_key
-                    inst_msg = f"LLM instance used: {used_inst} url={_client_url_for_log(used_inst)}"
+                instance_match = re.search(r"^Deep instance used: (\S+)$", explanation or "", re.MULTILINE)
+                if instance_match:
+                    used_instance = instance_match.group(1)
+                elif independent_decisions_enabled():
+                    used_instance = plot_report_used_instance if precomputed else comparison_client_key()
+                else:
+                    used_instance = active_client_key
+                if not precomputed:
+                    inst_msg = f"LLM instance used: {used_instance} url={_client_url_for_log(used_instance)}"
                     print(inst_msg)
                     if outfile:
                         outfile.write(inst_msg + "\n")
@@ -2024,8 +2118,6 @@ def compare_nfo_with_external(
                     if log_file:
                         log_file.write(timing_msg + "\n")
 
-                instance_match = re.search(r"^Deep instance used: (\S+)$", explanation or "", re.MULTILINE)
-                used_instance = instance_match.group(1) if instance_match else active_client_key
                 model_match = re.search(r"^Deep model used: (.+)$", explanation or "", re.MULTILINE)
                 used_model = model_match.group(1) if instance_match and model_match else model_for_client(used_instance, DEEPMODEL)
                 if isinstance(explanation, str):

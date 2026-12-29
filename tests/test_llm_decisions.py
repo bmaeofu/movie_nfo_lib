@@ -3,6 +3,8 @@
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -52,6 +54,158 @@ def _answer(probability):
         "answers": {"same_movie": {"type": "noul", "noul": probability}},
         "usage": {"total_tokens": 110},
     }
+
+
+_PLOT = "An ambitious scientist builds a time machine to save her family from disaster."
+
+
+def _decision_pair(monkeypatch, **extra):
+    endpoints = load_configured_endpoints(_env(
+        LLM_DECISION_FALLBACK_API="decisions",
+        LLM_DECISION_FALLBACK_BASE_URL="https://example.test/v1beta",
+        LLM_DECISION_FALLBACK_MODEL="gemini-decision-1",
+        LLM_DECISION_FALLBACK_API_KEY="fallback-secret",
+        **extra,
+    ))
+    monkeypatch.setattr(llm, "CLIENTS", {})
+    _configure(monkeypatch, endpoints)
+    monkeypatch.setattr(llm, "DEEPMODEL", endpoints[0].model)
+    monkeypatch.setenv("LLM_DECISION_INDEPENDENT_QUOTAS", "1")
+    return endpoints
+
+
+@pytest.mark.parametrize("flag", ["1", " true ", "YES", "On"])
+def test_independent_quotas_require_two_decisions_endpoints(monkeypatch, flag):
+    primary, secondary = _decision_pair(monkeypatch)
+    monkeypatch.setenv("LLM_DECISION_INDEPENDENT_QUOTAS", flag)
+    assert llm.independent_decisions_enabled()
+    secondary.api = "openai"
+    assert not llm.independent_decisions_enabled()
+    _configure(monkeypatch, [primary])
+    assert not llm.independent_decisions_enabled()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_runtime_fallback_sticks_only_by_default(monkeypatch, enabled):
+    primary, secondary = _decision_pair(monkeypatch)
+    if not enabled:
+        monkeypatch.delenv("LLM_DECISION_INDEPENDENT_QUOTAS")
+    calls = []
+    signals = []
+
+    def post(url, json, headers, timeout):
+        calls.append(json["model"])
+        return _response(503) if len(calls) == 2 else _response(200, _answer(0.0))
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    assert llm.ensure_llm_preflight(primary.model) == llm.PREFERRED
+    with llm.plot_comparison_scope(lambda: signals.append(len(calls)), lambda: None):
+        assert llm.smart_compare_cached(_PLOT, _PLOT)[0] == 0.0
+        assert llm.comparison_client_key() == llm.FALLBACK
+        assert llm.smart_compare_cached(_PLOT + " Again.", _PLOT)[0] == 0.0
+        assert llm.comparison_client_key() == (llm.PREFERRED if enabled else llm.FALLBACK)
+        _, explanation = llm.smart_compare_cached(_PLOT, _PLOT)
+        assert secondary.model in explanation
+        assert llm.comparison_client_key() == llm.FALLBACK
+    assert calls == [primary.model, primary.model, secondary.model,
+                     primary.model if enabled else secondary.model]
+    assert signals == ([2] if enabled else [])
+
+
+def test_failed_preflight_excludes_primary_even_after_secondary_fails(monkeypatch):
+    primary, secondary = _decision_pair(monkeypatch)
+    calls = []
+    signals = []
+
+    def post(url, json, headers, timeout):
+        calls.append(json["model"])
+        return _response(200, _answer(0.9)) if len(calls) == 2 else _response(503)
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    with llm.plot_comparison_scope(lambda: signals.append(True), lambda: None):
+        assert llm.ensure_llm_preflight(primary.model) == llm.FALLBACK
+        assert llm.smart_compare_cached(_PLOT, _PLOT)[1].startswith("LLM error:")
+    assert calls == [primary.model, secondary.model, secondary.model]
+    assert not signals
+
+
+def test_fallback_signal_requires_budget_and_exhausted_primary_projects(monkeypatch):
+    primary, secondary = _decision_pair(
+        monkeypatch, LLM_DECISION_API_KEY_1="other", LLM_DECISION_FALLBACK_RPD="1",
+    )
+    keys = []
+    signals = []
+
+    def post(url, json, headers, timeout):
+        keys.append(headers["x-goog-api-key"])
+        if json["model"] == primary.model and len(keys) != 2:
+            return _response(429)
+        return _response(200, _answer(0.15))
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    with llm.plot_comparison_scope(lambda: signals.append(len(keys)), lambda: None):
+        assert llm.run_llm(primary.model, "", "one")[4] == primary.model
+        assert llm.run_llm(primary.model, "", "two")[4] == secondary.model
+        assert llm.run_llm(primary.model, "", "three")[1].startswith("error:")
+    assert keys == [primary.api_key, "other", "other", secondary.api_key]
+    assert signals == [3]
+
+
+def test_fallback_overlaps_only_distinct_primary_and_reuses_result(monkeypatch, capsys):
+    primary, secondary = _decision_pair(monkeypatch)
+    fallback_started = Event()
+    release = Event()
+    notified = Event()
+    calls = []
+
+    def post(url, json, headers, timeout):
+        calls.append(json["model"])
+        if len(calls) == 1:
+            return _response(503)
+        if json["model"] == secondary.model:
+            fallback_started.set()
+            assert release.wait(5)
+            return _response(200, _answer(0.93))
+        return _response(200, _answer(0.02))
+
+    def compare(text):
+        with llm.plot_comparison_scope(notified.set, lambda: None):
+            result = llm.smart_compare_cached(text, _PLOT)
+            return result, llm.comparison_client_key()
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(compare, _PLOT)
+        try:
+            assert fallback_started.wait(5) and notified.is_set()
+            duplicate = pool.submit(compare, _PLOT)
+            (score, explanation), key = pool.submit(compare, _PLOT + " Again.").result(5)
+            assert score == 0.02 and primary.model in explanation and key == llm.PREFERRED
+            assert not duplicate.done()
+        finally:
+            release.set()
+        assert duplicate.result(5) == first.result(5)
+        (score, explanation), key = first.result()
+        assert score == 0.93 and secondary.model in explanation and key == llm.FALLBACK
+    assert calls == [primary.model, secondary.model, primary.model]
+    output = capsys.readouterr().out
+    assert f"LLM model={secondary.model} (requested={primary.model}) used={llm.FALLBACK}" in output
+
+
+def test_plot_barrier_precedes_report_truncation_and_resets(tmp_path):
+    base = str(tmp_path / "Movie")
+    report = tmp_path / "Movie.plot.txt"
+    report.write_text("original", encoding="utf-8")
+
+    def cancel():
+        raise RuntimeError("cancelled")
+
+    with pytest.raises(RuntimeError, match="cancelled"):
+        with llm.plot_comparison_scope(lambda: None, cancel):
+            llm.write_plot_comparison_file(base_path=base)
+    assert report.read_text(encoding="utf-8") == "original"
+    llm.write_plot_comparison_file(base_path=base)
+    assert "Datum:" in report.read_text(encoding="utf-8")
 
 
 def test_legacy_config_remains_the_default_and_partial_config_fails():
@@ -366,6 +520,22 @@ def project_calls(monkeypatch, decision_clock):
 
     monkeypatch.setattr(llm_provider.requests, "post", post)
     return calls, responses
+
+
+def test_independent_primary_recovers_after_cooldown(monkeypatch, decision_clock, project_calls):
+    primary, secondary = _decision_pair(monkeypatch)
+    calls, responses = project_calls
+    signals = []
+    assert llm.ensure_llm_preflight(primary.model) == llm.PREFERRED
+    responses.append(_response(429, headers={"Retry-After": "30"}))
+    with llm.plot_comparison_scope(lambda: signals.append(len(calls)), lambda: None):
+        for now, expected in [(0, secondary), (29, secondary), (30, primary)]:
+            decision_clock["now"] = now
+            assert llm.run_llm(primary.model, "", f"plot {now}")[4] == expected.model
+    assert [model for model, _, _ in calls] == [
+        primary.model, primary.model, secondary.model, secondary.model, primary.model,
+    ]
+    assert signals == [2, 3]
 
 
 def test_two_projects_rotate_independently_for_primary_and_fallback(project_calls):

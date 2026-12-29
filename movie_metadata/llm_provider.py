@@ -211,6 +211,7 @@ class ConfiguredEndpoint:
         wait: bool,
         attempts: int,
         log: Callable[[str], None] | None = None,
+        on_request: Callable[[], None] | None = None,
     ) -> tuple[dict[str, Any], int]:
         body = {"model": self.model, "input": input_text, "questions": questions}
         url = self.base_url.rstrip("/")
@@ -228,6 +229,12 @@ class ConfiguredEndpoint:
                 if log is not None:
                     log("Decisions RPD erschöpft: Tageslimit erreicht, keine Wartezeit")
                 raise
+            if on_request is not None and attempt == 0:
+                try:
+                    on_request()
+                except BaseException:
+                    self.release(event)
+                    raise
             try:
                 headers = {"x-goog-api-key": self.api_key if index == 0 else self.api_key_1}
                 response = requests.post(
@@ -318,7 +325,8 @@ class ConfiguredEndpoint:
         )
         return answers
 
-    def decisions(self, prompt: str) -> Any:
+    def decisions(self, prompt: str, *, on_request: Callable[[], None] | None = None) -> Any:
+        """Notify once after obtaining quota, just before sending the plot request."""
         answers, tokens = self._decisions_request(
             prompt,
             {
@@ -330,6 +338,7 @@ class ConfiguredEndpoint:
             wait=False,
             attempts=1,
             log=print if len(self._budgets) == 2 else None,
+            on_request=on_request,
         )
         try:
             answer = answers["same_movie"]
