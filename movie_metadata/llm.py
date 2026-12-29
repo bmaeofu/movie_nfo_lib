@@ -163,12 +163,22 @@ def _client_url_for_log(client_key: str | None) -> str:
     safe_netloc = parsed.netloc.rsplit("@", 1)[-1]
     return urlunsplit((parsed.scheme, safe_netloc, parsed.path, "", ""))
 
+
+def _route_label(key: str | None, api: str, model: str | None) -> str:
+    role = {PREFERRED: "Primär", FALLBACK: "Fallback",
+            LOCAL_PREFERRED: "Lokal", LOCAL_FALLBACK: "Lokal-Fallback"}.get(key, "Modell")
+    name = model or "-"
+    if not name.isprintable() or "://" in name:
+        name = "[verborgen]"
+    return f"{role} ({api}, {name})"
+
+
 def describe_llm_models(requested_model: str | None = None) -> str:
     """Instanz → Modell als Text für Logs und Diagnose."""
     if llm_client.enabled():
         if not _remote_preflight:
             return "LLM service"
-        return f"{_remote_preflight['client_key']}={_remote_preflight.get('model') or '-'}"
+        return _route_label(_remote_preflight["client_key"], _remote_preflight["api"], _remote_preflight["model"])
     return ", ".join(
         f"{key}={model_for_client(key, requested_model) or '-'}" for key in CLIENTS
     )
@@ -1299,9 +1309,11 @@ def _plot_score(raw, finish, used_tokens, passed, started, instance, model):
     if isinstance(finish, str) and finish.startswith("error:"):
         return 0.0, f"LLM error: {finish}"
     score, explanation = extract_score_and_expl(raw)
+    source = _provenance(instance)
+    origin = f"Deep API used: {source['api']}" if source else f"Deep instance used: {instance}"
     return score, (
         f"Deep model used: {model}\n"
-        f"Deep instance used: {instance}\n"
+        f"{origin}\n"
         f"Deep model tokens_passed: {passed}\n"
         f"Deep model explanation: {explanation}\n"
         f"Deep model finish reason: {finish}\n"
@@ -1341,10 +1353,7 @@ class _PlotStep:
         return DECISION_QUESTION if self.route.typed else _deep_prompt_for_model(self.route.model)
 
     def label(self) -> str:
-        model = self.route.model
-        if not model.isprintable() or "://" in model:
-            model = "[verborgen]"
-        return f"{self.key} ({self.route.api}, {model})"
+        return _route_label(self.key, self.route.api, self.route.model)
 
 
 def _discover_plot(identity, previous=None):
@@ -1557,7 +1566,8 @@ def smart_compare_cached(nfo, txt, cfg: RunConfig | None = None):
         cached = SMART_COMPARE_CACHE.get(key)
         if cached is not None and cached["nfo_text"] == nfo_text and cached["txt_text"] == txt_text:
             _comparison_client.set(cached["client_key"])
-            _remote_result.set(cached.get("source"))
+            source = cached.get("source")
+            _remote_result.set(dict(source, cached=True) if source else None)
             return cached["score"], cached["explanation"]
         pending = _pending_comparisons.get(pending_key)
         owner = pending is None
@@ -1568,7 +1578,8 @@ def smart_compare_cached(nfo, txt, cfg: RunConfig | None = None):
     if not owner:
         result = pending.result()
         _comparison_client.set(result["client_key"])
-        _remote_result.set(result.get("source"))
+        source = result.get("source")
+        _remote_result.set(dict(source, cached=True) if source else None)
         return result["score"], result["explanation"]
 
     try:
@@ -1631,8 +1642,9 @@ def write_plot_comparison_file(FASTMODEL=None, DEEPMODEL=None, base_path=None, p
     plot_file_path = base_path + ".plot.txt"
     similarity_text = ""
     year_diff = None
-    inst_text = f" Used Instance: {used_instance}" if used_instance else ""
-    url_text = f" Used URL: {_client_url_for_log(used_instance)}" if used_instance else ""
+    direct = used_instance and not llm_client.enabled()
+    inst_text = f" Used Instance: {used_instance}" if direct else ""
+    url_text = f" Used URL: {_client_url_for_log(used_instance)}" if direct else ""
     endpoint = (CLIENTS.get(used_instance) or {}).get("endpoint")
     api = _provenance(used_instance).get("api") or getattr(endpoint, "api", None)
     api_text = f" Used API: {api}" if api else ""
@@ -2328,30 +2340,16 @@ def compare_nfo_with_external(
                 else:
                     plot_similarity_score, explanation = smart_compare_cached(plot_nfo, plot_txt, cfg)
                 instance_match = re.search(r"^Deep instance used: (\S+)$", explanation or "", re.MULTILINE)
-                if instance_match:
+                if llm_client.enabled():
+                    used_instance = plot_report_used_instance or comparison_client_key()
+                elif instance_match:
                     used_instance = instance_match.group(1)
-                elif llm_client.enabled() or independent_decisions_enabled():
+                elif independent_decisions_enabled():
                     used_instance = plot_report_used_instance if precomputed else comparison_client_key()
                 else:
                     used_instance = active_client_key
-                if not precomputed:
-                    inst_msg = f"LLM instance used: {used_instance} url={_client_url_for_log(used_instance)}"
-                    print(inst_msg)
-                    if outfile:
-                        outfile.write(inst_msg + "\n")
-                    if log_file:
-                        log_file.write(inst_msg + "\n")
-                time_match = re.search(r"Time deepcompare:\s*([0-9.]+s)", explanation or "")
-                if time_match:
-                    timing_msg = f"LLM plot comparison time: {time_match.group(1)}"
-                    print(timing_msg)
-                    if outfile:
-                        outfile.write(timing_msg + "\n")
-                    if log_file:
-                        log_file.write(timing_msg + "\n")
-
                 model_match = re.search(r"^Deep model used: (.+)$", explanation or "", re.MULTILINE)
-                used_model = model_match.group(1) if instance_match and model_match else model_for_client(used_instance, DEEPMODEL)
+                used_model = model_match.group(1) if model_match else model_for_client(used_instance, DEEPMODEL)
                 if isinstance(explanation, str):
                     if explanation.startswith("LLM error:"):
                         plot_similarity_status = explanation
@@ -2360,9 +2358,36 @@ def compare_nfo_with_external(
                         plot_similarity_status = "llm response cut off error"
                         plot_similarity_score = None
 
-        # > 0.85  = sehr wahrscheinlich gleich
-        # 0.65-0.85 = ähnlich
-        # < 0.65 = unterschiedlich
+        if plot_similarity_status not in ("not-run", "skipped-low-score"):
+            source = _provenance(used_instance)
+            cached = plot_similarity_status == "cached" or source.get("cached")
+            parts = ["LLM Plotvergleich"]
+            if cached:
+                parts.append("Cache")
+            if used_instance:
+                endpoint = CLIENTS.get(used_instance, {}).get("endpoint")
+                api = source.get("api") or getattr(endpoint, "api", "-" if llm_client.enabled() else "ollama")
+                parts.append(_route_label(used_instance, api, used_model))
+                url = _client_url_for_log(used_instance)
+                if url != "-":
+                    parts.append(f"url={url}")
+            elif used_model and cached:
+                parts.append(f"Modell={used_model}")
+            if plot_similarity_score is None:
+                parts.append(f"kein Ergebnis ({plot_similarity_status})")
+            elif explanation == "Insufficient content in one or both texts":
+                parts.append("übersprungen: zu wenig Text")
+            else:
+                parts.append(f"plot_score={plot_similarity_score:.4f}")
+            if not cached:
+                timing = re.search(r"Time deepcompare:\s*([0-9.]+s)", explanation or "")
+                if timing:
+                    parts.append(f"Dauer={timing.group(1)}")
+            message = " · ".join(parts)
+            print(message)
+            for stream in (outfile, log_file):
+                if stream:
+                    stream.write(message + "\n")
 
         if plot_similarity_score is not None:
             # if cfg.print_score:

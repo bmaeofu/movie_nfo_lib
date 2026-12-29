@@ -86,6 +86,41 @@ def test_remote_retry_cache_and_report(remote, tmp_path, capsys):
     assert notifications == [3] and remote.calls == ['tasks', 'first', 'first', 'second', 'first']
 
 
+def test_service_logs_real_plot_route_and_score(remote, tmp_path, capsys):
+    import io
+    import xml.etree.ElementTree as ET
+
+    remote.tasks['decision'] = (
+        typed('gemini-decision-2'),
+        llm_client.RemoteRoute('route-nvidia/nemotron', 'systemone', 'nvidia/nemotron', typed=True),
+    )
+    remote.tasks['plot_local'] = (chat('spark'), chat('backup'))
+    llm.ensure_llm_preflight(None)
+    preflight = capsys.readouterr().out + llm.describe_llm_models()
+    assert 'Primär (decisions, gemini-decision-2)' in preflight
+    assert 'Fallback (systemone, nvidia/nemotron)' in preflight
+    assert 'Lokal (ollama, spark)' in preflight
+    assert 'Lokal-Fallback (ollama, backup)' in preflight
+    assert 'ollama_instance' not in preflight
+    remote.failures['gemini-decision-2'] = 503
+    remote.results['nvidia/nemotron'] = 0.46
+    base = tmp_path / 'Dog and Tree'
+    base.with_suffix('.txt').write_text('Description=' + PLOT + '\n', encoding='utf-8')
+    root = ET.fromstring(f'<movie><title>Dog and Tree</title><year>2026</year><plot>{PLOT}</plot></movie>')
+    cfg = llm.RunConfig(use_plot_similarity=True, low_score_threshold=1000, llm_candidate_min_score=0,
+                        print_score=False, write_plot_comparison_data=True)
+    for cached in (False, True):
+        output, log = io.StringIO(), io.StringIO()
+        llm.compare_nfo_with_external(root, str(base), output, log, cfg)
+        for text in (output.getvalue(), log.getvalue(), capsys.readouterr().out):
+            assert 'plot_score=0.4600' in text and 'systemone, nvidia/nemotron' in text
+            assert 'ollama_instance' not in text and 'url=-' not in text
+            assert ('Cache' in text) == cached
+            assert ('Dauer=' in text) != cached
+    assert remote.calls.count('nvidia/nemotron') == 1
+    assert 'ollama_instance' not in base.with_suffix('.plot.txt').read_text(encoding='utf-8')
+
+
 def test_failed_primary_preflight_excluded(remote):
     remote.tasks['decision'] += (typed('third'),)
     remote.failures = {'first': 503, 'second': 429}
