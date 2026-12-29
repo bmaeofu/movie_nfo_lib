@@ -370,7 +370,7 @@ def _verify_model_on_instance(client_key: str, model: str | None, timeout: float
         if _is_model_not_found_error(exc):
             _mark_model_unavailable(client_key, model)
         if DEBUG_LLM_SELECTION:
-            logging.debug(f"model verification failed for client={client_key} model={model}: {exc}")
+            logging.debug(f"model verification failed for client={client_key}: {_preflight_error(exc)}")
         return False
 
 
@@ -396,16 +396,16 @@ def probe_instance(base_url: str, api_key: str | None = None, timeout: float = L
                 data = r.json()
             except Exception:
                 if DEBUG_LLM_SELECTION:
-                    logging.debug(f"probe_instance {base_url} returned non-json payload status=200")
+                    logging.debug("probe_instance returned non-json payload status=200")
                 return True, None, latency
             models = _extract_models_from_payload(data)
             if DEBUG_LLM_SELECTION:
-                logging.debug(f"probe_instance {base_url} reachable, models={models}")
+                logging.debug("probe_instance reachable")
             return True, models, latency
         return False, None, time.perf_counter() - t0
     except Exception:
         if DEBUG_LLM_SELECTION:
-            logging.debug(f"probe_instance {base_url} exception during probe")
+            logging.debug("probe_instance exception during probe")
         return False, None, time.perf_counter() - t0
 
 
@@ -466,7 +466,7 @@ def is_instance_available(client_key: str, model: str | None, timeout: float = L
     if DEBUG_LLM_SELECTION:
         logging.debug(
             f"is_instance_available check for key={client_key} model={model} "
-            f"reachable={reachable} model_available={probe.get('model_available')} models={models}"
+            f"reachable={reachable} model_available={probe.get('model_available')}"
         )
     if not reachable:
         return False
@@ -489,49 +489,86 @@ def is_instance_available(client_key: str, model: str | None, timeout: float = L
     return False
 
 
-def _preflight_configured_instance(client_key: str, model: str | None) -> bool:
-    """Actually exercise a configured endpoint before selecting it."""
-    info = CLIENTS.get(client_key) or {}
+_PREFLIGHT_HTTP = re.compile(r"Decisions API returned HTTP ([45][0-9]{2})")
+_PREFLIGHT_REASONS = MappingProxyType({
+    "Endpoint's process-local daily request limit reached": "Tageslimit erreicht (RPD)",
+    "Endpoint's process-local request-per-minute limit reached": "Anfragelimit erreicht (RPM)",
+    "Endpoint's process-local token-per-minute limit reached": "Tokenlimit erreicht (TPM)",
+    "Endpoint is temporarily rate-limited": "Cooldown aktiv",
+    "Decisions API rate limited (429)": "HTTP 429 (Anfragelimit, Cooldown)",
+    "Invalid Decisions API response": "ungültige Antwort",
+    "Decisions request failed (Timeout)": "Zeitüberschreitung",
+    "Decisions request failed (ConnectTimeout)": "Zeitüberschreitung",
+    "Decisions request failed (ReadTimeout)": "Zeitüberschreitung",
+    "Decisions request failed (ConnectionError)": "Verbindungsfehler",
+})
+
+
+def _preflight_log(message: str) -> None:
+    print(f"LLM PREFLIGHT: {message}", flush=True)
+
+
+def _preflight_label(key: str, model: str | None) -> str:
+    info = CLIENTS.get(key) or {}
     endpoint = info.get("endpoint")
-    if not isinstance(endpoint, ConfiguredEndpoint) or not endpoint.available():
-        return False
+    role = "Fallback" if key in (FALLBACK, LOCAL_FALLBACK) else "Primary"
+    if info.get("disabled"):
+        return f"{role} (deaktiviert)" if key in (PREFERRED, FALLBACK) else f"Lokal {role} (deaktiviert)"
+    if isinstance(endpoint, ConfiguredEndpoint):
+        api = endpoint.api
+    else:
+        role = f"Lokal {role}"
+        api = "ollama"
+    name = model_for_client(key, model) or "-"
+    if not name.isprintable() or "://" in name:
+        name = "[verborgen]"
+    return f"{role} ({api}, {name})"
+
+
+def _preflight_error(exc: Exception) -> str:
+    """Only emit fixed diagnostics or a numeric status, never provider text."""
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int) and 400 <= status <= 599:
+        return f"HTTP {status}"
+    if isinstance(exc, (TimeoutError, requests.Timeout)):
+        return "Zeitüberschreitung"
+    if isinstance(exc, (ConnectionError, requests.ConnectionError)):
+        return "Verbindungsfehler"
+    message = str(exc)
+    match = _PREFLIGHT_HTTP.fullmatch(message)
+    if match:
+        return f"HTTP {match[1]}"
+    return _PREFLIGHT_REASONS.get(message, "Anfrage fehlgeschlagen")
+
+
+def _preflight_failure(client_key: str, model: str | None, timeout: float) -> str | None:
+    """Return a safe reason on failure, or None if the existing probe succeeds."""
+    endpoint = CLIENTS[client_key].get("endpoint")
+    if not isinstance(endpoint, ConfiguredEndpoint):
+        if not is_instance_available(client_key, model, timeout=timeout):
+            return "Ollama-Instanz oder Modell nicht verfügbar"
+        return None
+    if not endpoint.available():
+        return "Cooldown aktiv"
     effective_model = model_for_client(client_key, model) or endpoint.model
-    try:
-        if endpoint.api in DECISION_PROTOCOLS:
-            endpoint.decisions("preflight")
-        elif endpoint.api == "ollama" and OLLAMA_NUM_CTX is not None:
-            _native_ollama_chat(
-                endpoint.client, effective_model, None, "ping", 1, False,
-                timeout=endpoint.timeout,
-            )
-        else:
-            result = endpoint.client.chat.completions.create(
-                model=effective_model,
-                temperature=0,
-                max_tokens=1,
-                timeout=endpoint.timeout,
-                messages=[{"role": "user", "content": "ping"}],
-            )
-            if not getattr(result, "choices", None):
-                raise RuntimeError("empty preflight response")
-        return True
-    except Exception as exc:
-        if DEBUG_LLM_SELECTION:
-            logging.debug(
-                f"preflight failed for client={client_key} model={effective_model}: {exc}"
-            )
-        return False
-
-
-def _preflight_instance_available(
-    client_key: str, model: str | None, timeout: float = LLM_TIMEOUT
-) -> bool:
-    info = CLIENTS.get(client_key)
-    if not info or info.get("disabled"):
-        return False
-    if isinstance(info.get("endpoint"), ConfiguredEndpoint):
-        return _preflight_configured_instance(client_key, model)
-    return is_instance_available(client_key, model, timeout=timeout)
+    if endpoint.api in DECISION_PROTOCOLS:
+        endpoint.decisions("preflight")
+    elif endpoint.api == "ollama" and OLLAMA_NUM_CTX is not None:
+        _native_ollama_chat(
+            endpoint.client, effective_model, None, "ping", 1, False,
+            timeout=endpoint.timeout,
+        )
+    else:
+        result = endpoint.client.chat.completions.create(
+            model=effective_model,
+            temperature=0,
+            max_tokens=1,
+            timeout=endpoint.timeout,
+            messages=[{"role": "user", "content": "ping"}],
+        )
+        if not getattr(result, "choices", None):
+            return "leere Antwort"
+    return None
 
 
 def select_client(
@@ -543,27 +580,33 @@ def select_client(
     keys: tuple[str, ...] | list[str] | None = None,
     preflight: bool = False,
 ):
-    """Return key of first healthy client in preflight order or None."""
-    candidates = list(keys) if keys is not None else [preferred_key, fallback_key]
+    """Return the first healthy key; report attempts only during explicit preflight."""
+    candidates = keys if keys is not None else (preferred_key, fallback_key)
     for client_key in candidates:
         info = CLIENTS.get(client_key) or {}
         if info.get("disabled"):
+            if preflight:
+                _preflight_log(f"Übersprungen: {_preflight_label(client_key, model)}")
             continue
         if preflight:
+            label = _preflight_label(client_key, model)
             try:
                 _prompt_for_client(client_key, model)
             except PromptConfigurationError:
-                if DEBUG_LLM_SELECTION:
-                    logging.debug(
-                        f"select_client: prompt validation failed for {client_key} model={model}"
-                    )
+                _preflight_log(f"Übersprungen: {label}: Prompt fehlt")
                 continue
+            _preflight_log(f"Prüfe {label}")
+            try:
+                reason = _preflight_failure(client_key, model, timeout)
+            except Exception as exc:
+                reason = _preflight_error(exc)
+            if reason:
+                _preflight_log(f"Fehlgeschlagen: {label}: {reason}")
+                continue
+            _preflight_log(f"OK: {label}")
+            return client_key
         try:
-            available = (
-                _preflight_instance_available(client_key, model, timeout=timeout)
-                if preflight
-                else is_instance_available(client_key, model, timeout=timeout)
-            )
+            available = is_instance_available(client_key, model, timeout=timeout)
         except Exception:
             available = False
         if available:
@@ -596,35 +639,46 @@ def ensure_llm_preflight(model: str | None, timeout: float = LLM_TIMEOUT) -> str
     """Preflight the configured chain and pin the first functional instance.
 
     Try the explicit primary and fallback before either local Ollama instance.
+    Report order, probe outcomes and selection on stdout without extra requests.
     If no model works, abort the run with ``RuntimeError``.
     """
     global active_client_key, _active_client_model
     with _active_client_lock:
         keys = _candidate_client_keys()
         if active_client_key is not None and _active_client_model == model:
+            _preflight_log(f"{_preflight_label(active_client_key, model)} bereits gewählt; keine erneute Prüfung")
             return active_client_key
+        _preflight_log("Reihenfolge: " + " -> ".join(_preflight_label(key, model) for key in keys))
         has_explicit_chain = any(
             isinstance((CLIENTS.get(key) or {}).get("endpoint"), ConfiguredEndpoint)
             for key in keys
         ) or any(key in CLIENTS for key in (LOCAL_PREFERRED, LOCAL_FALLBACK))
+
+        def require_prompt(key: str) -> None:
+            try:
+                _prompt_for_client(key, model)
+            except PromptConfigurationError:
+                _preflight_log(f"Abbruch: Prompt fehlt für {_preflight_label(key, model)}")
+                raise
+
         if not has_explicit_chain:
             # Legacy Ollama keeps validating both prompt mappings up front.
             for client_key in keys:
                 if not (CLIENTS.get(client_key) or {}).get("disabled"):
-                    _prompt_for_client(client_key, model)
+                    require_prompt(client_key)
         selected = select_client(
             PREFERRED, FALLBACK, model=model, timeout=timeout,
             keys=keys, preflight=True,
         )
         if selected is None:
+            _preflight_log("Abbruch: Kein Kandidat hat die Prüfung bestanden.")
             raise RuntimeError(f"No available LLM instance found for model {model!r}")
         # Custom/mocked selectors must still fail on an unprompted selected model.
         if has_explicit_chain:
-            _prompt_for_client(selected, model)
+            require_prompt(selected)
         active_client_key = selected
         _active_client_model = model
-        if DEBUG_LLM_SELECTION:
-            logging.debug(f"ensure_llm_preflight: selected client {selected} for run model={model}")
+        _preflight_log(f"Gewählt: {_preflight_label(selected, model)} (erster erfolgreicher Kandidat)")
         return selected
 
 

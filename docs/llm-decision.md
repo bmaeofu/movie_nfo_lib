@@ -125,6 +125,15 @@ neither is available are the local Ollama primary and fallback tried. If none wo
 processing. Callers must still enable plot similarity and call
 `ensure_llm_preflight()` before processing.
 
+`LLM PREFLIGHT:` lines on stdout show the candidate order, each check or
+skip, and the first successful model or the reason for aborting. For example,
+a failed `Primary (decisions, gemini-decision-2)` with `HTTP 503` followed by
+`OK: Fallback (systemone, second-model)` selects the SystemOne fallback.
+`Lokal Primary` and `Lokal Fallback` identify the `OLLAMA_*` settings.
+Candidates after the winner are not probed. Repeated preflight for the same
+run and model reports the existing choice without another request. These
+lines require no debug flag and omit URLs, credentials and response bodies.
+
 ## Independent Decisions quotas
 
 Set `LLM_DECISION_INDEPENDENT_QUOTAS=1` only if the two explicit Decisions

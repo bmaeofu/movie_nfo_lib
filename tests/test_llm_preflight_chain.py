@@ -106,6 +106,70 @@ def _configure_local_probe(monkeypatch, available_urls):
     return probes
 
 
+def test_preflight_explains_mixed_chain_without_secrets_or_extra_requests(monkeypatch, capsys):
+    primary = _install_chain(monkeypatch)
+    fallback = load_configured_endpoints({
+        "LLM_DECISION_API": "systemone",
+        "LLM_DECISION_BASE_URL": "https://fallback.example/private-path",
+        "LLM_DECISION_MODEL": "second-model",
+        "LLM_DECISION_API_KEY": "fallback-secret",
+    })[0]
+    monkeypatch.setitem(llm.CLIENTS, llm.FALLBACK, {
+        "base_url": fallback.base_url, "model": fallback.model,
+        "endpoint": fallback, "client": fallback,
+    })
+    probes = _configure_local_probe(monkeypatch, set())
+    calls = []
+
+    def post(url, json, headers, timeout):
+        calls.append(json["model"])
+        return _response(503, {"error": "private-body"}) if len(calls) == 1 else _response(200, _answer())
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    assert llm.ensure_llm_preflight(primary.model) == llm.FALLBACK
+    out = capsys.readouterr().out
+    assert "LLM PREFLIGHT: Reihenfolge" in out
+    chain = out.splitlines()[0]
+    assert (
+        chain.index("Primary (decisions, gemini-decision-2)")
+        < chain.index("Fallback (systemone, second-model)")
+        < chain.index("Lokal Primary (ollama, local-primary-model)")
+        < chain.index("Lokal Fallback (ollama, local-fallback-model)")
+    )
+    assert out.index("Prüfe Primary") < out.index("HTTP 503") < out.index("Prüfe Fallback") < out.index("OK")
+    assert "Gewählt: Fallback (systemone, second-model)" in out
+    assert "erster erfolgreicher Kandidat" in out
+    assert not any(token in out for token in ("secret", "private-", "ollama_instance", "https://"))
+    assert llm.ensure_llm_preflight(primary.model) == llm.FALLBACK
+    assert "bereits gewählt" in capsys.readouterr().out
+    assert calls == [primary.model, fallback.model]
+    assert not probes
+
+
+@pytest.mark.parametrize("reason", ["Cooldown", "TPM", "Verbindungsfehler"])
+def test_preflight_reports_safe_failure_and_prompt_skip(monkeypatch, capsys, reason):
+    primary = _install_chain(monkeypatch)
+    if reason == "Cooldown":
+        primary.rate_limited("60")
+    elif reason == "TPM":
+        primary.tpm = 1
+    calls = []
+
+    def post(*args, **kwargs):
+        calls.append(1)
+        raise llm.requests.ConnectionError("https://user:private-key@example.org/?token=private-body")
+
+    monkeypatch.setattr(llm.requests, "post", post)
+    monkeypatch.setitem(llm.CLIENTS[llm.LOCAL_PREFERRED], "model", "unmapped")
+    probes = _configure_local_probe(monkeypatch, {"http://local-fallback:11434/v1"})
+    assert llm.ensure_llm_preflight(primary.model) == llm.LOCAL_FALLBACK
+    out = capsys.readouterr().out
+    assert reason in out and "Prompt fehlt" in out
+    assert "private-" not in out
+    assert calls == ([1] if reason == "Verbindungsfehler" else [])
+    assert probes == [("http://local-fallback:11434/v1", "local-fallback-model")]
+
+
 def test_decision_preflight_is_a_real_request_and_primary_wins(monkeypatch):
     _install_chain(monkeypatch)
     probes = _configure_local_probe(
@@ -219,7 +283,7 @@ def test_decision_and_local_primary_failure_preflight_local_fallback(monkeypatch
     ]
 
 
-def test_all_preflight_failures_abort_without_selecting_an_instance(monkeypatch):
+def test_all_preflight_failures_abort_without_selecting_an_instance(monkeypatch, capsys):
     _install_chain(monkeypatch)
     _configure_local_probe(monkeypatch, set())
     monkeypatch.setattr(
@@ -233,6 +297,11 @@ def test_all_preflight_failures_abort_without_selecting_an_instance(monkeypatch)
 
     assert llm.active_client_key is None
     assert llm._active_client_model is None
+    out = capsys.readouterr().out
+    assert "HTTP 503" in out and "deaktiviert" in out
+    assert "Ollama-Instanz oder Modell nicht verfügbar" in out
+    assert "LLM PREFLIGHT: Abbruch" in out
+    assert "Gewählt:" not in out
 
 
 def test_selected_local_fallback_uses_its_model_for_run_llm(monkeypatch):
