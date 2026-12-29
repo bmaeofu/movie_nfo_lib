@@ -92,6 +92,10 @@ generell und gehört ausschließlich hierher.
   question does not use a model-specific text prompt. Endpoint rate counters
   are process-local and protected by a lock; provider-side quotas remain
   authoritative.
+- `ConfiguredEndpoint.decisions_batch(..., log=callback)` optionally reports
+  token usage, remaining local RPM/TPM/RPD, wait reasons and durations, HTTP 429
+  retries and daily exhaustion. Never log credentials or payloads. `wait=True`
+  waits for minute limits and cooldowns, not for the daily budget to reset.
 - `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client", "model"}`; die legacy Keys sind
   OpenAI-kompatible Clients auf Ollama (`api_key` wörtlich `"ollama"`):
   `"ollama_instance"` (`OLLAMA_BASE_URL`) und `"fallback_ollama_instance"` (`OLLAMA_BASE_URL_FALLBACK`).

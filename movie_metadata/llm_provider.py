@@ -6,7 +6,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 import requests
@@ -19,6 +19,10 @@ DECISION_QUESTION = (
     "descriptions differ in language, length, or detail. Shared genre or "
     "setting alone is not sufficient evidence."
 )
+
+
+class _DailyLimitReached(RuntimeError):
+    """The rolling 24-hour request allowance is exhausted."""
 
 
 @dataclass
@@ -59,7 +63,7 @@ class ConfiguredEndpoint:
             if now < self._cooldown_until:
                 raise RuntimeError("Endpoint is temporarily rate-limited")
             if self.rpd is not None and len(self._events) >= self.rpd:
-                raise RuntimeError("Endpoint's process-local daily request limit reached")
+                raise _DailyLimitReached("Endpoint's process-local daily request limit reached")
             if self.rpm is not None and len(recent) >= self.rpm:
                 raise RuntimeError("Endpoint's process-local request-per-minute limit reached")
             if self.tpm is not None and sum(event[1] for event in recent) + estimated_tokens > self.tpm:
@@ -81,8 +85,29 @@ class ConfiguredEndpoint:
             except ValueError:
                 pass
 
-    def wait_for_budget(self, estimated_tokens: int) -> list[float]:
-        """Reserve budget, waiting for rolling limits and cooldown to clear."""
+    def _remaining_budget(self) -> str:
+        """Snapshot rolling usage, including in-flight reservations."""
+        with self._lock:
+            now = time.monotonic()
+            minute = day = tokens = 0
+            for timestamp, cost in self._events:
+                age = now - timestamp
+                if age < 86400:
+                    day += 1
+                if age < 60:
+                    minute += 1
+                    tokens += int(cost)
+
+        def left(limit: int | None, used: int) -> str:
+            return "unbegrenzt" if limit is None else str(max(0, limit - used))
+
+        return f"RPM={left(self.rpm, minute)} TPM={left(self.tpm, tokens)} RPD={left(self.rpd, day)}"
+
+    def wait_for_budget(
+        self, estimated_tokens: int, *, log: Callable[[str], None] | None = None,
+    ) -> list[float]:
+        """Reserve budget and optionally log each change in the reason for waiting."""
+        last_reason = None
         while True:
             with self._lock:
                 now = time.monotonic()
@@ -90,11 +115,12 @@ class ConfiguredEndpoint:
                     event for event in self._events if now - event[0] < 86400
                 ]
                 if self.rpd is not None and len(self._events) >= self.rpd:
-                    raise RuntimeError(
+                    raise _DailyLimitReached(
                         "Endpoint's process-local daily request limit reached"
                     )
                 if now < self._cooldown_until:
-                    wait = min(self._cooldown_until - now, 5.0)
+                    reason = "HTTP 429 Cooldown"
+                    poll_after = expected = self._cooldown_until - now
                 else:
                     recent = [
                         event for event in self._events if now - event[0] < 60
@@ -102,18 +128,29 @@ class ConfiguredEndpoint:
                     tokens = max(1, int(estimated_tokens))
                     if self.tpm is not None:
                         tokens = min(tokens, self.tpm)
+                    excess = 0.0
                     if self.rpm is not None and len(recent) >= self.rpm:
-                        wait = min(max(0.2, 60.0 - (now - recent[0][0])), 5.0)
-                    elif (
-                        self.tpm is not None
-                        and sum(event[1] for event in recent) + tokens > self.tpm
-                    ):
-                        wait = min(max(0.2, 60.0 - (now - recent[0][0])), 5.0)
+                        reason = "RPM"
                     else:
-                        event = [now, float(tokens)]
-                        self._events.append(event)
-                        return event
-            time.sleep(max(0.2, wait))
+                        if self.tpm is not None:
+                            excess = sum(event[1] for event in recent) + tokens - self.tpm
+                        if excess <= 0:
+                            event = [now, float(tokens)]
+                            self._events.append(event)
+                            return event
+                        reason = "TPM"
+                    poll_after = expected = 60.0 - (now - recent[0][0])
+                    if log is not None and excess > 0 and last_reason != reason:
+                        # Estimate all expirations needed, but poll at the first one.
+                        for timestamp, cost in recent:
+                            excess -= cost
+                            if excess <= 0:
+                                expected = 60.0 - (now - timestamp)
+                                break
+            if log is not None and reason != last_reason:
+                log(f"Decisions {reason}: Wartezeit {max(0.2, expected):.2f} s")
+                last_reason = reason
+            time.sleep(max(0.2, min(poll_after, 5.0)))
 
     @staticmethod
     def _retry_after_seconds(retry_after: str | None) -> float:
@@ -137,6 +174,7 @@ class ConfiguredEndpoint:
         *,
         wait: bool,
         attempts: int,
+        log: Callable[[str], None] | None = None,
     ) -> tuple[dict[str, Any], int]:
         body = {"model": self.model, "input": input_text, "questions": questions}
         url = self.base_url.rstrip("/")
@@ -148,11 +186,16 @@ class ConfiguredEndpoint:
         )
         tries = max(1, int(attempts))
         for attempt in range(tries):
-            event = (
-                self.wait_for_budget(estimated)
-                if wait
-                else self.reserve(estimated)
-            )
+            try:
+                event = (
+                    self.wait_for_budget(estimated, log=log)
+                    if wait
+                    else self.reserve(estimated)
+                )
+            except _DailyLimitReached:
+                if log is not None:
+                    log("Decisions RPD erschöpft: Tageslimit erreicht, keine Wartezeit")
+                raise
             try:
                 response = requests.post(
                     url,
@@ -173,10 +216,16 @@ class ConfiguredEndpoint:
             if response.status_code == 429:
                 self.release(event)
                 self.rate_limited(retry_after)
+                delay = self._retry_after_seconds(retry_after)
                 if attempt + 1 >= tries:
+                    if log is not None:
+                        log(f"Decisions HTTP 429: Cooldown {delay:.2f} s, kein weiterer Versuch")
                     raise RuntimeError("Decisions API rate limited (429)")
+                if log is not None:
+                    retry = f"Decisions HTTP 429: neuer Versuch {attempt + 2}/{tries}"
+                    log(retry if wait else f"{retry}, Wartezeit {delay + 0.05:.2f} s")
                 if not wait:
-                    time.sleep(self._retry_after_seconds(retry_after) + 0.05)
+                    time.sleep(delay + 0.05)
                 continue
             if response.status_code >= 400:
                 self.release(event)
@@ -204,6 +253,9 @@ class ConfiguredEndpoint:
             except (ValueError, TypeError, AttributeError) as exc:
                 raise RuntimeError("Invalid Decisions API response") from exc
             self.record_tokens(event, tokens)
+            if log is not None:
+                source = "gemeldet" if tokens else "geschätzt"
+                log(f"Decisions Token={tokens or estimated} ({source}), lokal übrig: {self._remaining_budget()}")
             return answers, tokens
         raise RuntimeError("Decisions request failed")
 
@@ -214,13 +266,19 @@ class ConfiguredEndpoint:
         *,
         wait: bool = False,
         attempts: int = 1,
+        log: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """POST one Decisions API batch and return its answers."""
+        """Return batch answers; optionally log usage, local budget, waits and retries.
+
+        Waiting applies to minute limits and cooldowns, never the daily limit.
+        Logs omit credentials, inputs, questions and answers.
+        """
         answers, _tokens = self._decisions_request(
             input_text,
             questions,
             wait=wait,
             attempts=attempts,
+            log=log,
         )
         return answers
 

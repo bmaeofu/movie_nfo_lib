@@ -53,13 +53,22 @@ them.
 
 Programmatic callers that need arbitrary Decisions questions can use
 `ConfiguredEndpoint.decisions_batch(input_text, questions, wait=False,
-attempts=1)`. It posts the given `input` and `questions` and returns the
-validated `answers` object. `wait=True` blocks on the endpoint's process-local
-RPM/TPM/RPD budget and cooldown instead of raising a local-limit error;
+attempts=1, log=None)`. It posts the given `input` and `questions` and returns the
+validated `answers` object. `wait=True` waits for process-local RPM/TPM capacity
+and cooldowns. An exhausted rolling daily budget (RPD) raises `RuntimeError`
+without waiting, even with `wait=True`.
 `attempts > 1` retries 429 responses using `Retry-After`. Failed attempts
 release their local reservation, and successful responses adjust it to the
 reported `usage.total_tokens`. `ConfiguredEndpoint.decisions(prompt)` remains the
 single-question wrapper used for plot similarity.
+
+Pass a callback such as `log=print` to see the reported token count or, when
+usage is missing, the request estimate. Each success includes remaining local
+RPM, TPM and RPD, including outstanding reservations. `unbegrenzt` means no
+local limit was configured. When waiting, the callback reports the reason and
+expected delay once per change of reason, not at every quota check. It also
+reports HTTP 429 retries, cooldowns and daily exhaustion. Messages omit API
+keys, prompts, questions and answers. Without a callback the batch stays silent.
 
 When an endpoint fails or reaches a local limit, the remaining fallback chain
 is tried. A 429 temporarily cools down that endpoint, using `Retry-After`

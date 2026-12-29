@@ -315,8 +315,8 @@ def test_decisions_batch_releases_budget_on_http_error(monkeypatch):
     }
 
 
-def test_decisions_batch_retries_429_and_waits_for_cooldown(monkeypatch):
-    endpoint = load_configured_endpoints(_env())[0]
+@pytest.fixture
+def decision_clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
     clock = {"now": 0.0}
     monkeypatch.setattr(llm_provider.time, "monotonic", lambda: clock["now"])
     monkeypatch.setattr(
@@ -324,12 +324,85 @@ def test_decisions_batch_retries_429_and_waits_for_cooldown(monkeypatch):
         "sleep",
         lambda seconds: clock.__setitem__("now", clock["now"] + seconds),
     )
-    calls: list[list[object]] = []
+    return clock
+
+
+@pytest.mark.parametrize("wait", [True, False])
+def test_decisions_batch_logs_quota_without_secrets(
+    monkeypatch: pytest.MonkeyPatch, decision_clock: dict[str, float], wait: bool
+) -> None:
+    endpoint = load_configured_endpoints(_env(
+        LLM_DECISION_RPM="3", LLM_DECISION_TPM="2000", LLM_DECISION_RPD="2",
+    ))[0]
+    responses = iter([_response(200, _answer(0.7)), _response(200, {"answers": {"q": True}})])
+    monkeypatch.setattr(llm.requests, "post", lambda *a, **kw: next(responses))
+    lines: list[str] = []
+    for now in (0, 61):
+        decision_clock["now"] = now
+        endpoint.decisions_batch("private-input", {"private-question": {}}, wait=wait, log=lines.append)
+    assert "Token=110 (gemeldet)" in lines[0]
+    assert "RPM=2 TPM=1890 RPD=1" in lines[0]
+    assert "(geschätzt)" in lines[1]
+    estimated = int(lines[1].split("Token=")[1].split()[0])
+    assert estimated > 0
+    assert f"RPM=2 TPM={2000 - estimated} RPD=0" in lines[1]
+    with pytest.raises(RuntimeError, match="daily request limit"):
+        endpoint.decisions_batch("input", {}, wait=wait, log=lines.append)
+    assert "RPD erschöpft" in lines[-1]
+    assert decision_clock["now"] == 61
+    assert all("secret" not in line and "private-" not in line for line in lines)
+
+
+@pytest.mark.parametrize("limit", ["RPM", "TPM"])
+def test_decisions_batch_logs_one_wait_per_limit(
+    monkeypatch: pytest.MonkeyPatch, decision_clock: dict[str, float], limit: str
+) -> None:
+    endpoint = load_configured_endpoints(_env(**{f"LLM_DECISION_{limit}": "1"}))[0]
+    monkeypatch.setattr(llm.requests, "post", lambda *a, **kw: _response(200, _answer(0.7)))
+    lines: list[str] = []
+    endpoint.decisions_batch("input", {}, wait=True)
+    decision_clock["now"] = 17
+    endpoint.decisions_batch("input", {}, wait=True, log=lines.append)
+    assert decision_clock["now"] == 60
+    assert len(lines) == 2
+    assert f"{limit}: Wartezeit 43" in lines[0]
+    assert "RPD=unbegrenzt" in lines[1]
+
+
+def test_decisions_batch_reports_full_tpm_delay_without_changing_polling(
+    monkeypatch: pytest.MonkeyPatch, decision_clock: dict[str, float]
+) -> None:
+    endpoint = load_configured_endpoints(_env(LLM_DECISION_TPM="1100"))[0]
+    endpoint.reserve(200)
+    decision_clock["now"] = 10
+    pending = endpoint.reserve(200)
+    decision_clock["now"] = 59
+    monkeypatch.setattr(llm.requests, "post", lambda *a, **kw: _response(200, _answer(0.7)))
+    lines: list[str] = []
+
+    def log(line: str) -> None:
+        lines.append(line)
+        if len(lines) == 1:
+            endpoint.release(pending)
+
+    endpoint.decisions_batch("input", {}, wait=True, log=log)
+    assert "TPM: Wartezeit 11" in lines[0]
+    assert decision_clock["now"] == 60
+    assert len(lines) == 2
+
+
+@pytest.mark.parametrize("wait", [True, False])
+def test_decisions_batch_retries_429_and_waits_for_cooldown(
+    monkeypatch: pytest.MonkeyPatch, decision_clock: dict[str, float], wait: bool
+) -> None:
+    endpoint = load_configured_endpoints(_env())[0]
+    calls: list[str] = []
+    lines: list[str] = []
 
     def post(url, json, headers, timeout):
         calls.append(json["questions"]["1__fits"]["instructions"])
         if len(calls) == 1:
-            return _response(429, headers={"Retry-After": "2"})
+            return _response(429, headers={"Retry-After": "12"})
         return _response(
             200,
             {
@@ -342,12 +415,33 @@ def test_decisions_batch_retries_429_and_waits_for_cooldown(monkeypatch):
     answers = endpoint.decisions_batch(
         "1. Film A",
         {"1__fits": {"type": "noul", "instructions": "Passt A?"}},
-        wait=True,
+        wait=wait,
         attempts=2,
+        log=lines.append,
     )
     assert answers["1__fits"]["noul"] == 0.8
     assert len(calls) == 2
-    assert clock["now"] >= 2.0
+    assert decision_clock["now"] == pytest.approx(12 if wait else 12.05)
+    assert any("HTTP 429" in line and "2/2" in line for line in lines)
+    assert sum("Wartezeit 12" in line for line in lines) == 1
+    assert "Token=11 (gemeldet)" in lines[-1]
+
+
+def test_decisions_batch_logs_final_429_and_next_cooldown(
+    monkeypatch: pytest.MonkeyPatch, decision_clock: dict[str, float]
+) -> None:
+    endpoint = load_configured_endpoints(_env())[0]
+    responses = iter([_response(429, headers={"Retry-After": "secret"}), _response(200, _answer(0.9))])
+    monkeypatch.setattr(llm.requests, "post", lambda *a, **kw: next(responses))
+    lines: list[str] = []
+    with pytest.raises(RuntimeError, match="429"):
+        endpoint.decisions_batch("input", {}, log=lines.append)
+    assert "HTTP 429" in lines[0] and "60" in lines[0] and "secret" not in lines[0]
+    decision_clock["now"] = 5
+    endpoint.decisions_batch("input", {}, wait=True, log=lines.append)
+    assert decision_clock["now"] == 60
+    assert len(lines) == 3
+    assert "Cooldown: Wartezeit 55" in lines[1]
 
 
 def test_benchmark_reads_saved_plot_pair(tmp_path):
