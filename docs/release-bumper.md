@@ -1,9 +1,9 @@
 # Release-Bumper: Consumer-Refs automatisch aktualisieren
 
 `.github/workflows/release-library-ref-bumps.yml` proposes a library tag in a
-separate pull request for each consumer. Only the pull request for
-`Avior-Mediamanagement` is merged automatically, after its tests passed (see
-section 2). The workflow never deploys changes.
+separate pull request for each consumer. Only the pull requests for
+`Avior-Mediamanagement` and `avior-dedup` are merged automatically, after their
+tests passed (see section 2). The workflow never deploys changes.
 
 ## 1. Auslöser
 
@@ -30,16 +30,20 @@ flowchart TD
   C --> D[Check out each consumer's target branch]
   D --> E[Python: gepinnte Library-Refs ersetzen<br/>genau 1 Treffer je Datei]
   E --> F[create-pull-request je Repo<br/>Branch automation/movie-nfo-lib-X.Y.Z]
-  F --> G[Avior-Mediamanagement: Merge nach bestandenen Tests]
+  F --> G[Avior-Mediamanagement und avior-dedup:<br/>Merge nach bestandenen Tests]
 ```
 
-**Avior-Mediamanagement** verhält sich anders als die übrigen Consumer:
+**Avior-Mediamanagement** und **avior-dedup** verhalten sich anders als die
+übrigen Consumer:
 
 - Der Branch heißt immer `automation/movie-nfo-lib`. Eine neue Version
   aktualisiert den offenen PR, statt einen weiteren anzulegen.
 - Vor dem PR installiert der Job die App mit der neuen Library und führt die
-  Testdateien aus `merge_after_tests` aus. Bei Erfolg wird der PR per Squash
-  gemergt. Bei einem Fehler bleibt er offen und der Job schlägt fehl.
+  Tests aus: bei Avior-Mediamanagement die Dateien aus `merge_after_tests`, bei
+  avior-dedup alle bis auf die im Workflow per `--deselect` ausgenommenen. Diese
+  scheitern unter Linux auch ohne neue Library (Windows-Pfade und -Dateinamen, fehlende
+  Log-Fixtures). Bei Erfolg wird der PR per Squash gemergt. Bei einem Fehler
+  bleibt er offen und der Job schlägt fehl.
 - Ist der Tag nicht neuer als der Pin in `main`, wird nichts automatisch
   gemergt. Ein älterer Tag per `workflow_dispatch` erzeugt nur den PR.
 - Ausgerollt wird weiterhin in Komodo.

@@ -201,7 +201,9 @@ jobs:
   bump-avior-dedup:
     needs: validate-release
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    concurrency:
+      group: bump-bmaeofu-avior-dedup
     steps:
       - name: Create scoped GitHub App token
         id: app-token
@@ -222,6 +224,21 @@ jobs:
           path: avior-dedup
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
+
+      - name: Check that the release is newer than the pin
+        id: pin
+        working-directory: avior-dedup
+        env:
+          LIBRARY_REF: ${{ needs.validate-release.outputs.library_ref }}
+        run: |
+          set -euo pipefail
+          current="$(sed -nE 's/^movie-metadata = .*tag = "(v[0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' pyproject.toml)"
+          newest="$(printf '%s\n' "$current" "$LIBRARY_REF" | sort -V | tail -n 1)"
+          if [[ "$current" != "$LIBRARY_REF" && "$newest" == "$LIBRARY_REF" ]]; then
+            echo "newer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$LIBRARY_REF is not newer than $current; nothing is merged automatically"
+          fi
 
       - name: Update pinned library refs
         working-directory: avior-dedup
@@ -271,13 +288,37 @@ jobs:
           GIT_CONFIG_VALUE_0: https://github.com/bmaeofu/movie_nfo_lib
         run: uv lock --upgrade-package movie-metadata
 
+      # The PR is opened even when this fails, so the failure stays visible there.
+      # The deselected tests also fail on Linux without a library change: they use
+      # Windows paths, Windows file name rules or log fixtures missing in the repository.
+      - name: Test avior-dedup with the new library
+        id: tests
+        if: steps.pin.outputs.newer == 'true'
+        continue-on-error: true
+        working-directory: avior-dedup
+        run: |
+          set -euo pipefail
+          uv run --locked --python 3.12 python -m pytest -q tests \
+            --deselect tests/test_add_rating_selftest.py::test_log_description_selftest_passes \
+            --deselect tests/test_dedup_move_plan.py::test_execute_move_plan_resolved_source_permissions_use_current_parent \
+            --deselect tests/test_move_transcoded_classify.py::TestClassifyTransfer::test_description_musik_word_does_not_misroute \
+            --deselect tests/test_move_transcoded_classify.py::TestClassifyTransfer::test_epg_rule_movie \
+            --deselect tests/test_move_transcoded_classify.py::TestClassifyTransfer::test_film_series_title_rule_routes_to_excluded_filme \
+            --deselect tests/test_move_transcoded_llm_genre.py::DecisionGenreTests::test_transfer_retries_each_decision_model_with_its_other_key_before_fallback \
+            --deselect tests/test_move_transcoded_llm_genre.py::DecisionGenreTests::test_transfer_sends_sidecar_context_to_decision \
+            --deselect tests/test_move_transcoded_llm_genre.py::WeakKeywordTests \
+            --deselect tests/test_move_transcoded_llm_genre.py::TransferIntegrationTests \
+            --deselect tests/test_move_transcoded_transfer.py::TestTransferOrganizeEndToEnd
+
       - name: Open avior-dedup version PR
+        id: pr
         uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ steps.app-token.outputs.token }}
           path: avior-dedup
           base: main
-          branch: automation/movie-nfo-lib-${{ needs.validate-release.outputs.library_ref }}
+          # One reused branch, so a new version updates the open PR.
+          branch: automation/movie-nfo-lib
           delete-branch: true
           add-paths: |
             Dockerfile
@@ -289,3 +330,20 @@ jobs:
             Updates the pinned `movie-metadata` dependency to `${{ needs.validate-release.outputs.library_ref }}`.
 
             Triggered by the corresponding release tag in `movie_nfo_lib`.
+
+      - name: Stop when the tests failed
+        if: steps.tests.outcome == 'failure'
+        run: |
+          echo "::error::The tests failed with the new library; the pull request stays open"
+          exit 1
+
+      - name: Merge the tested version PR
+        if: steps.tests.outcome == 'success' && steps.pr.outputs.pull-request-number
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPOSITORY: bmaeofu/avior-dedup
+          PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+          PR_HEAD: ${{ steps.pr.outputs.pull-request-head-sha }}
+        run: |
+          gh pr merge "$PR_NUMBER" --repo "$REPOSITORY" \
+            --squash --delete-branch --match-head-commit "$PR_HEAD"
