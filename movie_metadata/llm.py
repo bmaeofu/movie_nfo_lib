@@ -1213,27 +1213,24 @@ def run_llm_with_retries(
     max_tokens_deep=100,
     cfg: RunConfig | None = None,
     *,
-    complete: Callable[[int], tuple[str, str, int]] | None = None,
+    complete: Callable[[int | None], tuple[str, str, int]] | None = None,
 ):
     """Call `run_llm` and if the model response is cut off (finish_reason == 'length'),
     retry with increased token limit until the response is not truncated or the cap
     is reached. Returns tuple (raw_content, finish_reason, tokens_used).
     """
-    cfg = cfg or RunConfig()
-
-    # Determine starting token budget in order of precedence:
-    # 1. cfg.max_tokens_deep if cfg provided
-    # 2. provided max_tokens_deep parameter or fallback 100
-    if cfg is not None and getattr(cfg, "max_tokens_deep", None) is not None:
+    if complete is not None:
+        # Only the gateway can supply a start and a ceiling for escalation.
+        # With neither set, omit max_tokens and use the provider default.
+        if max_tokens_deep is None or max_tokens_cap is None:
+            return complete(max_tokens_deep)
+        current = min(max_tokens_deep, max_tokens_cap)
+    else:
+        cfg = cfg or RunConfig()
         try:
             current = int(cfg.max_tokens_deep)
-        except Exception:
+        except (AttributeError, TypeError, ValueError, OverflowError):
             current = int(max_tokens_deep or 100)
-    else:
-        current = int(max_tokens_deep or 100)
-
-    if complete is not None:
-        current = min(current, max_tokens_cap)
     attempt = 1
     while True:
         if complete is None:
@@ -1385,9 +1382,6 @@ def _remote_reply(step: _PlotStep, prompt: str | None) -> tuple[str, tuple[str, 
         return data.get("model") or route.model, (
             choice.message.content, choice.finish_reason, tokens, 0,
         )
-    cap = route.max_output_tokens
-    if cap is None:
-        raise RuntimeError("Missing plot output limit")
     if prompt is None:
         data = route.complete([{"role": "user", "content": "ping"}], max_tokens=1)
         if not data.get("choices"):
@@ -1398,9 +1392,9 @@ def _remote_reply(step: _PlotStep, prompt: str | None) -> tuple[str, tuple[str, 
     model = route.model
     passed = 0
 
-    def complete(limit):
+    def complete(limit: int | None) -> tuple[str, str, int]:
         nonlocal model, passed
-        passed = limit
+        passed = limit or 0
         data = route.complete(messages, temperature=0, max_tokens=limit)
         model = data.get("model") or route.model
         choice = data["choices"][0]
@@ -1409,8 +1403,10 @@ def _remote_reply(step: _PlotStep, prompt: str | None) -> tuple[str, tuple[str, 
             raise ValueError("Invalid finish reason")
         return choice["message"]["content"], finish, (data.get("usage") or {}).get("total_tokens", 0)
 
-    budget = RunConfig(max_tokens_deep=route.max_tokens or cap)
-    reply = run_llm_with_retries(route.model, system, prompt, max_tokens_cap=cap, cfg=budget, complete=complete)
+    reply = run_llm_with_retries(
+        route.model, system, prompt, max_tokens_cap=route.max_output_tokens,
+        max_tokens_deep=route.max_tokens, complete=complete,
+    )
     raw, finish, _ = reply
     match = _SCORE.search(raw)
     if finish != "stop" or match is None or not 0 <= float(match[1]) <= 1:

@@ -14,12 +14,13 @@ preflight probes, model-specific prompts and decision questions and interprets
 is a result. Only unresolved genre items advance to another model. Thresholds,
 files and caches stay in the application. The gateway handles credentials,
 technical retries and parameter limits. `GET /v1/models` and `GET /v1/budgets`
-do not start inference. Upgrade clients and gateway together.
+do not start inference.
 
 Upgrade the gateway before clients. For each plot chat step, `/v1/tasks`
-supplies the initial `max_tokens` and the `max_output_tokens` ceiling. If only
-the ceiling is advertised, it is also the starting budget. An unbounded step
-is not eligible. A truncated answer can retry only up to the route ceiling.
+supplies the initial `max_tokens` and the `max_output_tokens` ceiling.
+A null start uses the provider default. Without a ceiling the route makes
+one attempt at its configured start or the provider default.
+A truncated answer can retry only up to the route ceiling.
 Typed decisions do not request generated tokens. `RunConfig.max_tokens_deep`
 controls direct providers only.
 

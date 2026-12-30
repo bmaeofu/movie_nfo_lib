@@ -68,6 +68,13 @@ def test_reject_malformed_route(monkeypatch, catalog, bad):
         client.discover()
 
 
+def test_context_window_is_not_a_generation_default(monkeypatch, catalog):
+    step = catalog['tasks'][0]['steps'][1]
+    step.update(max_tokens=None, num_ctx=8192, max_output_tokens=8192)
+    monkeypatch.setattr(client, 'request', lambda op: catalog)
+    assert client.discover().tasks['decision'][1].max_tokens is None
+
+
 def test_repeated_route_cannot_replay_inference(monkeypatch, catalog):
     steps = catalog['tasks'][0]['steps']
     steps.append(steps[0])

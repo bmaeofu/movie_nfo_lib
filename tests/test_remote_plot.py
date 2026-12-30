@@ -17,7 +17,7 @@ def typed(name):
 
 
 def chat(name, cap=100, start=None):
-    return llm_client.RemoteRoute('route-' + name, 'ollama', name, max_output_tokens=cap, max_tokens=start)
+    return llm_client.RemoteRoute('route-' + name, 'ollama', name, max_output_tokens=cap, max_tokens=start or cap)
 
 
 @pytest.fixture
@@ -225,10 +225,22 @@ def test_remote_plot_limit_stops_retry_at_service_ceiling(remote):
     assert [p['max_tokens'] for p in remote.messages] == [1, 100]
 
 
-def test_remote_plot_without_service_budget_does_not_use_caller_default(remote):
-    remote.tasks = {'plot_local': (chat('spark', None),)}
+@pytest.mark.parametrize('start', [None, 450])
+def test_remote_plot_without_ceiling_keeps_service_defaults(remote, start):
+    remote.tasks = {'decision': (chat('spark', None, start=start),)}
+    score, _ = llm.smart_compare_cached(PLOT, PLOT, llm.RunConfig(max_tokens_deep=17))
+    assert score == 0.87
+    assert [payload.get('max_tokens') for payload in remote.messages] == [1, start]
+    if start is None:
+        assert 'max_tokens' not in remote.messages[-1]
+
+
+def test_remote_retry_follows_larger_task_budget(remote):
+    remote.tasks = {'plot_local': (chat('spark', 450, start=300),)}
+    remote.results['spark'] = 'length'
     _, error = llm.smart_compare_cached(PLOT, PLOT)
-    assert error.startswith('LLM error:') and not remote.messages
+    assert error.startswith('LLM error:')
+    assert [payload['max_tokens'] for payload in remote.messages] == [1, 300, 400, 450]
 
 
 def test_stale_id_cannot_resubmit_failed_primary_or_retry_same_route(remote):

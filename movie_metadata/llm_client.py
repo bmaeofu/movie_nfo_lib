@@ -137,7 +137,9 @@ def _route(data: Any, kind: str) -> RemoteRoute:
     api, typed = data.get("api"), data.get("typed")
     parallelism, timeout = data.get("parallelism"), data.get("timeout_seconds")
     cap, queries = data.get("max_output_tokens"), data.get("allow_queries")
-    start = data.get("max_tokens")
+    # Older catalogs advertised only a ceiling. An explicit null leaves
+    # generation to the provider, even if the context window limits requests.
+    start = data.get("max_tokens", cap)
     if (not _text(data.get("id")) or not _text(data.get("model"))
             or api not in ("decisions", "systemone", "openai", "ollama")
             or typed is not (api in ("decisions", "systemone")) or (kind == "chat" and typed)
