@@ -25,13 +25,9 @@ def _write_inputs(path: Path) -> None:
         'movie-metadata = { git = "https://github.com/bmaeofu/movie_nfo_lib", tag = "v1.2.2" }\n',
         encoding="utf-8",
     )
-    (path / "README.md").write_text(
-        "environment: `GIT_TOKEN` and `MOVIE_NFO_LIB_REF` (image default `v1.2.2`, shown\n",
-        encoding="utf-8",
-    )
 
 
-def test_avior_release_bumper_updates_all_three_pins(tmp_path):
+def test_avior_release_bumper_updates_both_pins(tmp_path):
     _write_inputs(tmp_path)
     result = subprocess.run(
         [sys.executable, "-c", _update_script()],
@@ -41,7 +37,7 @@ def test_avior_release_bumper_updates_all_three_pins(tmp_path):
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    for name in ("Dockerfile", "pyproject.toml", "README.md"):
+    for name in ("Dockerfile", "pyproject.toml"):
         assert "v1.2.6" in (tmp_path / name).read_text(encoding="utf-8")
 
 

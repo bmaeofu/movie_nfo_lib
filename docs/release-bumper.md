@@ -1,7 +1,9 @@
 # Release-Bumper: Consumer-Refs automatisch aktualisieren
 
 `.github/workflows/release-library-ref-bumps.yml` proposes a library tag in a
-separate pull request for each consumer. It does not merge or deploy changes.
+separate pull request for each consumer. Only the pull request for
+`Avior-Mediamanagement` is merged automatically, after its tests passed (see
+section 2). The workflow never deploys changes.
 
 ## 1. Auslöser
 
@@ -28,7 +30,21 @@ flowchart TD
   C --> D[Check out each consumer's target branch]
   D --> E[Python: gepinnte Library-Refs ersetzen<br/>genau 1 Treffer je Datei]
   E --> F[create-pull-request je Repo<br/>Branch automation/movie-nfo-lib-X.Y.Z]
+  F --> G[Avior-Mediamanagement: Merge nach bestandenen Tests]
 ```
+
+**Avior-Mediamanagement** verhält sich anders als die übrigen Consumer:
+
+- Der Branch heißt immer `automation/movie-nfo-lib`. Eine neue Version
+  aktualisiert den offenen PR, statt einen weiteren anzulegen.
+- Vor dem PR installiert der Job die App mit der neuen Library und führt die
+  Testdateien aus `merge_after_tests` aus. Bei Erfolg wird der PR per Squash
+  gemergt. Bei einem Fehler bleibt er offen und der Job schlägt fehl.
+- Ist der Tag nicht neuer als der Pin in `main`, wird nichts automatisch
+  gemergt. Ein älterer Tag per `workflow_dispatch` erzeugt nur den PR.
+- Ausgerollt wird weiterhin in Komodo.
+
+Für die übrigen Consumer gilt:
 
 - Each pin must match exactly once. Missing or duplicate pins fail the affected
   job before it opens a pull request.
@@ -84,6 +100,10 @@ scheitert dann mit 404, obwohl die Installation existiert.
 4. To propose an existing tag without releasing a new version, use *Actions* →
    *Open consumer PRs for library releases* → *Run workflow* on `master`.
    Set `library_ref` to the desired tag. This runs for all active consumers.
+
+5. To merge automatically, set `merge_after_tests` to the test files and
+   `branch` to a fixed name. The test step expects a `test` extra and the
+   library pin in `pyproject.toml`.
 
 ## 5. Prüfen, ob der Bumper gearbeitet hat
 

@@ -43,7 +43,10 @@ jobs:
   bump-service-refs:
     needs: validate-release
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    concurrency:
+      # Two tags pushed in a row must not race for the same pull request.
+      group: bump-${{ matrix.owner }}-${{ matrix.repo }}
     strategy:
       fail-fast: false
       matrix:
@@ -52,6 +55,22 @@ jobs:
             repo: Avior-Mediamanagement
             base: main
             files: pyproject.toml
+            # One reused branch, so a new version updates the open PR.
+            branch: automation/movie-nfo-lib
+            # Tests that use the library; the PR is merged only when they pass.
+            merge_after_tests: >-
+              tests/test_shared_library_conformance.py
+              tests/test_avior_filename.py
+              tests/test_avior_conformance.py
+              tests/test_avior_go_conformance.py
+              tests/test_log_metadata.py
+              tests/test_library.py
+              tests/test_library_metadata_worker.py
+              tests/test_media_moves.py
+              tests/test_mediathek.py
+              tests/test_planner.py
+              tests/test_scrape_rescrape.py
+              tests/test_sidecar_cache.py
           - owner: bmaeofu
             repo: llm_service
             base: main
@@ -81,6 +100,21 @@ jobs:
           ref: ${{ matrix.base }}
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
+
+      - name: Check that the release is newer than the pin
+        id: pin
+        if: matrix.merge_after_tests
+        env:
+          LIBRARY_REF: ${{ needs.validate-release.outputs.library_ref }}
+        run: |
+          set -euo pipefail
+          current="$(sed -nE 's/.*movie_nfo_lib\.git@(v[0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' pyproject.toml)"
+          newest="$(printf '%s\n' "$current" "$LIBRARY_REF" | sort -V | tail -n 1)"
+          if [[ "$current" != "$LIBRARY_REF" && "$newest" == "$LIBRARY_REF" ]]; then
+            echo "newer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$LIBRARY_REF is not newer than $current; nothing is merged automatically"
+          fi
 
       - name: Update pinned library refs
         env:
@@ -112,12 +146,32 @@ jobs:
               path.write_text(contents, encoding="utf-8", newline="")
           PY
 
+      - name: Set up Python
+        if: steps.pin.outputs.newer == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      # The PR is opened even when this fails, so the failure stays visible there.
+      - name: Test ${{ matrix.repo }} with the new library
+        id: tests
+        if: steps.pin.outputs.newer == 'true'
+        continue-on-error: true
+        env:
+          TEST_FILES: ${{ matrix.merge_after_tests }}
+        run: |
+          set -euo pipefail
+          python -m pip install -q -e ".[test]"
+          # shellcheck disable=SC2086 # one path per word
+          python -m pytest -q $TEST_FILES
+
       - name: Open ${{ matrix.repo }} version PR
+        id: pr
         uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ steps.app-token.outputs.token }}
           base: ${{ matrix.base }}
-          branch: automation/movie-nfo-lib-${{ needs.validate-release.outputs.library_ref }}
+          branch: ${{ matrix.branch || format('automation/movie-nfo-lib-{0}', needs.validate-release.outputs.library_ref) }}
           delete-branch: true
           add-paths: ${{ matrix.files }}
           commit-message: Bump movie_nfo_lib to ${{ needs.validate-release.outputs.library_ref }}
@@ -126,6 +180,23 @@ jobs:
             Updates the pinned `movie_nfo_lib` version to `${{ needs.validate-release.outputs.library_ref }}`.
 
             Triggered by the corresponding release tag in `movie_nfo_lib`.
+
+      - name: Stop when the tests failed
+        if: steps.tests.outcome == 'failure'
+        run: |
+          echo "::error::The tests failed with the new library; the pull request stays open"
+          exit 1
+
+      - name: Merge the tested version PR
+        if: steps.tests.outcome == 'success' && steps.pr.outputs.pull-request-number
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPOSITORY: ${{ matrix.owner }}/${{ matrix.repo }}
+          PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+          PR_HEAD: ${{ steps.pr.outputs.pull-request-head-sha }}
+        run: |
+          gh pr merge "$PR_NUMBER" --repo "$REPOSITORY" \
+            --squash --delete-branch --match-head-commit "$PR_HEAD"
 
   bump-avior-dedup:
     needs: validate-release
