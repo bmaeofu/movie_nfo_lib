@@ -23,7 +23,7 @@ def response(data, status=200):
 def catalog():
     first = dict(id='one', api='systemone', model='primary', typed=True, timeout_seconds=30,
                  parallelism=3, max_output_tokens=None, allow_queries=False)
-    second = dict(first, id='two', api='ollama', model='local', typed=False, max_output_tokens=200)
+    second = dict(first, id='two', api='ollama', model='local', typed=False, max_tokens=60, max_output_tokens=200)
     return dict(revision=7, independent_quotas=True, tasks=[
         dict(id='decision', name='Decision', kind='decision', steps=[first, second]),
     ], paid=dict(second, id='standby', api='openai', model='paid'))
@@ -40,7 +40,7 @@ def test_fresh_discovery_preserves_order_and_paid_separation(monkeypatch, catalo
     assert result.revision == 7 and result.independent_quotas
     first, second = result.tasks['decision']
     assert first.typed and first.id == 'one' and first.parallelism == 3
-    assert second.model == 'local' and second.max_output_tokens == 200
+    assert second.model == 'local' and second.max_tokens == 60 and second.max_output_tokens == 200
     assert result.paid.model == 'paid'
     with pytest.raises(FrozenInstanceError):
         first.id = 'other'
@@ -58,7 +58,9 @@ def test_reject_malformed_catalog(monkeypatch, catalog, bad):
 
 @pytest.mark.parametrize('bad', [dict(parallelism=0), dict(timeout_seconds=float('nan')),
                                  dict(id=''), dict(model=None), dict(typed=False),
-                                 dict(max_output_tokens=True), dict(allow_queries=1)])
+                                 dict(max_output_tokens=True), dict(allow_queries=1),
+                                 dict(max_tokens=True), dict(max_tokens=0),
+                                 dict(max_tokens=101, max_output_tokens=100)])
 def test_reject_malformed_route(monkeypatch, catalog, bad):
     catalog['tasks'][0]['steps'][0].update(bad)
     monkeypatch.setattr(client, 'request', lambda op: catalog)

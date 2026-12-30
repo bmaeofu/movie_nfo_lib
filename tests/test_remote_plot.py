@@ -16,8 +16,8 @@ def typed(name):
     return llm_client.RemoteRoute('route-' + name, 'decisions', name, typed=True)
 
 
-def chat(name, cap=None):
-    return llm_client.RemoteRoute('route-' + name, 'ollama', name, max_output_tokens=cap)
+def chat(name, cap=100, start=None):
+    return llm_client.RemoteRoute('route-' + name, 'ollama', name, max_output_tokens=cap, max_tokens=start)
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ def test_remote_retry_cache_and_report(remote, tmp_path, capsys):
     with llm.plot_comparison_scope(lambda: notifications.append(len(remote.calls)), lambda: None):
         result = llm.smart_compare_cached(PLOT, PLOT)
         assert result[0] == 0.83 and 'Deep model used: second' in result[1]
-        assert 'tokens_used: 13' in result[1]
+        assert 'tokens_used: 13' in result[1] and 'tokens_passed: 0' in result[1]
         remote.failures.clear()
         remote.results['first'] = 0.02
         assert llm.smart_compare_cached(PLOT + ' Again.', PLOT)[0] == 0.02
@@ -168,8 +168,8 @@ def test_disabled_preflight_has_no_probes(remote):
 
 
 def test_remote_chat_retries_and_respects_cap(remote, monkeypatch):
-    remote.tasks = {'decision': (chat('spark', 160),)}
-    cfg = llm.RunConfig(max_tokens_deep=100)
+    remote.tasks = {'decision': (chat('spark', 100, start=30),)}
+    cfg = llm.RunConfig(max_tokens_deep=1500)
     assert llm.ensure_llm_preflight(None) == llm.PREFERRED
     remote.results['spark'] = 'length'
 
@@ -180,8 +180,8 @@ def test_remote_chat_retries_and_respects_cap(remote, monkeypatch):
 
     monkeypatch.setattr(llm_client, 'request', complete)
     assert llm.smart_compare_cached(PLOT, PLOT, cfg)[0] == 0.87
-    assert cfg.max_tokens_deep == 160
-    assert [p['max_tokens'] for p in remote.messages] == [1, 100, 160]
+    assert cfg.max_tokens_deep == 1500
+    assert [p['max_tokens'] for p in remote.messages] == [1, 30, 100]
     assert remote.messages[-1]['temperature'] == 0
 
 
@@ -209,12 +209,26 @@ def test_tiny_probability_is_not_rounded_or_retried(remote):
 
 
 def test_exhausted_chat_cap_does_not_reduce_next_models_budget(remote):
-    remote.tasks = {'plot_local': (chat('spark', 10), chat('backup', 200))}
+    remote.tasks = {'plot_local': (chat('spark', 10), chat('backup', 100, start=75))}
     remote.results['spark'] = 'length'
     llm.ensure_llm_preflight(None)
     score, explanation = llm.smart_compare_cached(PLOT, PLOT, llm.RunConfig(max_tokens_deep=100))
-    assert score == 0.87 and 'tokens_passed: 100' in explanation
-    assert [p['max_tokens'] for p in remote.messages] == [1, 10, 100]
+    assert score == 0.87 and 'tokens_passed: 75' in explanation
+    assert [p['max_tokens'] for p in remote.messages] == [1, 10, 75]
+
+
+def test_remote_plot_limit_stops_retry_at_service_ceiling(remote):
+    remote.tasks = {'plot_local': (chat('spark', 100, start=100),)}
+    remote.results['spark'] = 'length'
+    _, error = llm.smart_compare_cached(PLOT, PLOT, llm.RunConfig(max_tokens_deep=10))
+    assert error.startswith('LLM error:')
+    assert [p['max_tokens'] for p in remote.messages] == [1, 100]
+
+
+def test_remote_plot_without_service_budget_does_not_use_caller_default(remote):
+    remote.tasks = {'plot_local': (chat('spark', None),)}
+    _, error = llm.smart_compare_cached(PLOT, PLOT)
+    assert error.startswith('LLM error:') and not remote.messages
 
 
 def test_stale_id_cannot_resubmit_failed_primary_or_retry_same_route(remote):

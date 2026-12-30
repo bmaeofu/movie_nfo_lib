@@ -90,6 +90,7 @@ class RemoteRoute:
     parallelism: int = 1
     max_output_tokens: int | None = None
     allow_queries: bool = False
+    max_tokens: int | None = None
 
     def decisions_response(self, input_text: str, questions: Mapping[str, Any]) -> dict[str, Any]:
         result = request("decisions", {"id": self.id, "input_text": input_text, "questions": questions})
@@ -136,15 +137,17 @@ def _route(data: Any, kind: str) -> RemoteRoute:
     api, typed = data.get("api"), data.get("typed")
     parallelism, timeout = data.get("parallelism"), data.get("timeout_seconds")
     cap, queries = data.get("max_output_tokens"), data.get("allow_queries")
+    start = data.get("max_tokens")
     if (not _text(data.get("id")) or not _text(data.get("model"))
             or api not in ("decisions", "systemone", "openai", "ollama")
             or typed is not (api in ("decisions", "systemone")) or (kind == "chat" and typed)
             or type(parallelism) is not int or parallelism < 1
             or not _number(timeout) or timeout <= 0
             or (cap is not None and (type(cap) is not int or cap < 1))
+            or (start is not None and (type(start) is not int or start < 1 or (cap is not None and start > cap)))
             or not isinstance(queries, bool)):
         raise RuntimeError("LLM service tasks: invalid route")
-    return RemoteRoute(data["id"], api, data["model"], typed, timeout, parallelism, cap, queries)
+    return RemoteRoute(data["id"], api, data["model"], typed, timeout, parallelism, cap, queries, start)
 
 
 def discover() -> Catalog:

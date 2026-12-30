@@ -1323,10 +1323,10 @@ def _plot_score(raw, finish, used_tokens, passed, started, instance, model):
 
 
 def smart_compare(nfo, txt, cfg: RunConfig | None = None):
-    """Compare plots with the prompt for the model that actually processes them."""
-    cfg = cfg or RunConfig()
+    """Compare plots using the responding model's prompt and the gateway's budget in service mode."""
     if llm_client.enabled():
-        return _remote_compare(nfo, txt, cfg)
+        return _remote_compare(nfo, txt)
+    cfg = cfg or RunConfig()
     _comparison_client.set(None)
     prompt = _plot_prompt(nfo, txt)
     if prompt is None:
@@ -1374,8 +1374,8 @@ def _discover_plot(identity, previous=None):
             "independent": catalog.independent_quotas and len(decisions) > 1}
 
 
-def _remote_reply(step: _PlotStep, prompt: str | None, cfg: RunConfig | None):
-    """A missing prompt means a real preflight request, not an inference retry."""
+def _remote_reply(step: _PlotStep, prompt: str | None) -> tuple[str, tuple[str, str, int, int] | None]:
+    """Use each chat route's advertised budget; typed decisions have no generation limit."""
     route = step.route
     system = step.prompt()
     if route.typed:
@@ -1383,8 +1383,11 @@ def _remote_reply(step: _PlotStep, prompt: str | None, cfg: RunConfig | None):
         tokens = (data.get("usage") or {}).get("total_tokens", 0)
         choice = llm_provider.same_movie_response(data["answers"], tokens).choices[0]
         return data.get("model") or route.model, (
-            choice.message.content, choice.finish_reason, tokens, cfg.max_tokens_deep if cfg else 0,
+            choice.message.content, choice.finish_reason, tokens, 0,
         )
+    cap = route.max_output_tokens
+    if cap is None:
+        raise RuntimeError("Missing plot output limit")
     if prompt is None:
         data = route.complete([{"role": "user", "content": "ping"}], max_tokens=1)
         if not data.get("choices"):
@@ -1406,18 +1409,18 @@ def _remote_reply(step: _PlotStep, prompt: str | None, cfg: RunConfig | None):
             raise ValueError("Invalid finish reason")
         return choice["message"]["content"], finish, (data.get("usage") or {}).get("total_tokens", 0)
 
-    cap = min(_plot_cap(cfg), 8192, route.max_output_tokens or 8192)
-    reply = run_llm_with_retries(route.model, system, prompt, max_tokens_cap=cap, cfg=cfg, complete=complete)
+    budget = RunConfig(max_tokens_deep=route.max_tokens or cap)
+    reply = run_llm_with_retries(route.model, system, prompt, max_tokens_cap=cap, cfg=budget, complete=complete)
     raw, finish, _ = reply
     match = _SCORE.search(raw)
     if finish != "stop" or match is None or not 0 <= float(match[1]) <= 1:
         raise ValueError("Invalid plot response")
-    if passed > cfg.max_tokens_deep:
-        cfg.max_tokens_deep = passed
     return model, (*reply, passed)
 
 
-def _dispatch_plot(selection, prompt=None, cfg=None):
+def _dispatch_plot(selection: dict[str, Any], prompt: str | None = None) -> tuple[
+    dict[str, Any], dict[str, Any] | None, tuple[str, str, int, int] | None
+]:
     """Walk only the caller's plot chain. Refresh removed route IDs at most once."""
     probe = prompt is None
     attempted = set()
@@ -1441,7 +1444,7 @@ def _dispatch_plot(selection, prompt=None, cfg=None):
                 if notify:
                     notify()
             try:
-                model, reply = _remote_reply(step, prompt, cfg)
+                model, reply = _remote_reply(step, prompt)
             except (RuntimeError, ValueError, TypeError, KeyError, IndexError) as exc:
                 log = _preflight_log if probe else _plot_log
                 reason = "Prompt fehlt" if isinstance(exc, PromptConfigurationError) else _preflight_error(exc)
@@ -1467,7 +1470,7 @@ def _dispatch_plot(selection, prompt=None, cfg=None):
             raise RuntimeError("No working plot route")
 
 
-def _remote_compare(nfo: str, txt: str, cfg: RunConfig) -> tuple[float, str]:
+def _remote_compare(nfo: str, txt: str) -> tuple[float, str]:
     global _remote_preflight
     _comparison_client.set(None)
     _remote_result.set(None)
@@ -1479,7 +1482,7 @@ def _remote_compare(nfo: str, txt: str, cfg: RunConfig) -> tuple[float, str]:
             ensure_llm_preflight(DEEPMODEL)
         selection = _remote_preflight
         started = time.perf_counter()
-        actual, source, reply = _dispatch_plot(selection, prompt, cfg)
+        actual, source, reply = _dispatch_plot(selection, prompt)
         if actual is not selection:
             with _active_client_lock:
                 if _remote_preflight is selection:
@@ -1514,9 +1517,10 @@ def _smart_compare_cache_key(nfo: str | None, txt: str | None, cfg: RunConfig | 
                 prompt = step.prompt()
             except PromptConfigurationError:
                 prompt = None
-            prompts.append((step.route.id, step.route.model, prompt))
+            route = step.route
+            prompts.append((route.id, route.model, prompt, route.max_tokens, route.max_output_tokens))
         return ("service", os.environ.get("LLM_SERVICE_URL"), selection.get("revision"),
-                tuple(prompts), cfg.max_tokens_deep, nfo_hash, txt_hash)
+                tuple(prompts), nfo_hash, txt_hash)
     client_keys = tuple(
         key for key in _candidate_client_keys()
         if not (CLIENTS.get(key) or {}).get("disabled")

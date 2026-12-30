@@ -169,6 +169,13 @@ generell und gehört ausschließlich hierher.
 
 ### 3.1 Automatische Token-Erhöhung (NIE entfernen)
 
+- In service mode, each plot chat step starts at the gateway's `max_tokens`
+  (or its ceiling if omitted) and retries only up to `max_output_tokens`.
+  Never override that budget with caller settings or carry it into a fallback.
+  Skip routes without a ceiling. Typed Decisions have no generation budget.
+  The local escalation formula and `RunConfig` write-back below apply only
+  to direct provider calls.
+
 `run_llm_with_retries()` ist der Pflicht-Wrapper um `run_llm()`: bei abgeschnittener
 Antwort (`finish_reason == "length"`) wird das Budget **schrittweise** um `step`
 (Default 100) erhöht und erneut versucht, bis die Antwort vollständig ist oder die

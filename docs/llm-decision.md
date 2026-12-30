@@ -16,6 +16,13 @@ files and caches stay in the application. The gateway handles credentials,
 technical retries and parameter limits. `GET /v1/models` and `GET /v1/budgets`
 do not start inference. Upgrade clients and gateway together.
 
+Upgrade the gateway before clients. For each plot chat step, `/v1/tasks`
+supplies the initial `max_tokens` and the `max_output_tokens` ceiling. If only
+the ceiling is advertised, it is also the starting budget. An unbounded step
+is not eligible. A truncated answer can retry only up to the route ceiling.
+Typed decisions do not request generated tokens. `RunConfig.max_tokens_deep`
+controls direct providers only.
+
 Set `LLM_BUDGET_DB=/state/budgets.sqlite` before service startup. Mount a local
 persistent directory there, shared by workers on the same host. A transaction
 reserves requests and estimated tokens before each call. Success reconciles
