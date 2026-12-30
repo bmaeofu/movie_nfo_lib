@@ -44,17 +44,18 @@ flowchart TD
 
 After tag validation, each consumer runs independently. A missing permission
 for one repository does not cancel the other updates.
-Grant `movie-nfo-release-bumper` access to these repositories under `bmaeofu`:
+Install `movie-nfo-release-bumper` under each owner and grant access to:
 
 | Repository | PR base | Files |
 |---|---|---|
 | `bmaeofu/Avior-Mediamanagement` | `main` | `pyproject.toml` |
 | `bmaeofu/avior-dedup` | `main` | `Dockerfile`, `pyproject.toml`, `uv.lock` |
 | `bmaeofu/llm_service` | `main` | `requirements.txt` |
+| `Spiritreader/avior-go` | `feat/dual-os` | `Dockerfile`, `compose.yaml` |
 
-`Spiritreader/avior-go` is managed manually. Set `MOVIE_NFO_LIB_REF` to the
-desired release tag in each Komodo stack's environment, then rebuild and
-deploy. Restarting an existing container does not update the installed library.
+For `avior-go`, the PR updates both build defaults together. To use the merged
+version, remove any `MOVIE_NFO_LIB_REF` override from each Komodo stack, then
+rebuild and deploy. Restarting an existing container does not update the library.
 
 ## 3. Credentials
 
