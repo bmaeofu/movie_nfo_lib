@@ -51,6 +51,8 @@ def remote(monkeypatch):
     monkeypatch.setattr(llm_client, 'enabled', lambda: True)
     monkeypatch.setattr(llm_client, 'discover', discover)
     monkeypatch.setattr(llm_client, 'request', request)
+    # These tests cover model order; the quota wait has its own tests.
+    monkeypatch.setattr(llm_client, '_spent_routes', {'route-first', 'route-second', 'route-third'})
     monkeypatch.setattr(llm, 'CLIENTS', {})
     monkeypatch.setattr(llm, 'SMART_COMPARE_CACHE', {})
     monkeypatch.setattr(llm, '_remote_preflight', None)

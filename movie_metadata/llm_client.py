@@ -1,14 +1,27 @@
-"""Synchronous discovery and single-attempt requests to the shared LLM gateway."""
+"""Synchronous discovery and requests to the shared LLM gateway.
+
+Requests are sent once. Only a decision refused with HTTP 429 is sent again,
+because the gateway reports an empty quota without a time to resume.
+"""
 
 from __future__ import annotations
 
 import math
 import os
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 import requests
+
+QUOTA_POLL_SECONDS = 10.0
+QUOTA_WAIT_SECONDS = 300.0
+# Routes whose quota did not return in time. They get no further wait until a
+# request succeeds, so a spent daily limit cannot delay every single file.
+_spent_routes: set[str] = set()
+_spent_lock = threading.Lock()
 
 
 class ServiceError(RuntimeError):
@@ -93,7 +106,29 @@ class RemoteRoute:
     max_tokens: int | None = None
 
     def decisions_response(self, input_text: str, questions: Mapping[str, Any]) -> dict[str, Any]:
-        result = request("decisions", {"id": self.id, "input_text": input_text, "questions": questions})
+        """Wait out an empty quota (429); any other failure is raised at once."""
+        payload = {"id": self.id, "input_text": input_text, "questions": questions}
+        deadline = None
+        while True:
+            try:
+                result = request("decisions", payload)
+                break
+            except ServiceError as exc:
+                if exc.status_code != 429:
+                    raise
+                now = time.monotonic()
+                with _spent_lock:
+                    if deadline is not None and now >= deadline:
+                        _spent_routes.add(self.id)
+                    if self.id in _spent_routes:
+                        raise
+                if deadline is None:
+                    deadline = now + QUOTA_WAIT_SECONDS
+                    print(f"LLM QUOTA: {self.model}: Kontingent leer, warte bis zu "
+                          f"{QUOTA_WAIT_SECONDS:.0f} s", flush=True)
+                time.sleep(QUOTA_POLL_SECONDS)
+        with _spent_lock:
+            _spent_routes.discard(self.id)
         if not isinstance(result.get("answers"), dict):
             raise RuntimeError("LLM service decisions: invalid answers")
         return result
@@ -102,7 +137,7 @@ class RemoteRoute:
         self, input_text: str, questions: Mapping[str, Any], *, wait: bool = False,
         attempts: int = 1, log: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """Match the local batch interface; only the gateway manages retries and waits."""
+        """Match the local batch interface; `wait` and `attempts` apply only to direct providers."""
         return self.decisions_response(input_text, questions)["answers"]
 
     def complete(

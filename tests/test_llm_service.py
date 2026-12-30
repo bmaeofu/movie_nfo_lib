@@ -12,6 +12,7 @@ from movie_metadata import llm_client as client
 @pytest.fixture(autouse=True)
 def gateway(monkeypatch):
     monkeypatch.setenv('LLM_SERVICE_URL', 'https://gateway.invalid/prefix/')
+    monkeypatch.setattr(client, '_spent_routes', set())
     monkeypatch.setattr(requests.sessions.Session, 'send', lambda *a, **k: pytest.fail('unexpected HTTP'))
 
 
@@ -125,7 +126,7 @@ def test_chat_preserves_response_and_only_sends_supplied_overrides(monkeypatch):
     assert sent == [dict(model='two', messages=messages), dict(model='two', messages=messages, **options)]
 
 
-@pytest.mark.parametrize('status', [307, 404, 422, 429, 503])
+@pytest.mark.parametrize('status', [307, 404, 422, 503])
 def test_no_replay_and_safe_http_error(monkeypatch, status):
     calls = []
 
@@ -141,6 +142,52 @@ def test_no_replay_and_safe_http_error(monkeypatch, status):
     assert 'private' not in str(error.value)
     if status == 422:
         assert error.value.field == 'max_tokens' and error.value.limit == 200
+
+
+def quota_route(monkeypatch, statuses):
+    """Answer with the given statuses; sleeping moves a fake clock."""
+    clock, calls = [0.0], []
+
+    def post(url, **kwargs):
+        calls.append(kwargs['json'])
+        return response(dict(answers={'q': {'noul': 0.9}}), statuses(len(calls)))
+
+    monkeypatch.setattr(requests, 'post', post)
+    monkeypatch.setattr(client.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(client.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    return client.RemoteRoute('one', 'decisions', 'primary', typed=True), clock, calls
+
+
+def test_decision_waits_for_quota_and_repeats_same_request(monkeypatch, capsys):
+    route, clock, calls = quota_route(monkeypatch, lambda n: 429 if n < 4 else 200)
+    assert route.decisions_batch('private', {}) == {'q': {'noul': 0.9}}
+    assert clock[0] == 30 and len(calls) == 4 and calls[0] == calls[3]
+    out = capsys.readouterr().out
+    assert out.count('LLM QUOTA: primary') == 1 and 'private' not in out
+
+
+def test_spent_quota_is_waited_for_once_until_it_returns(monkeypatch):
+    status = [429]
+    route, clock, calls = quota_route(monkeypatch, lambda n: status[0])
+    with pytest.raises(client.ServiceError) as error:
+        route.decisions_batch('a', {})
+    assert error.value.status_code == 429 and clock[0] == 300
+    with pytest.raises(client.ServiceError):
+        route.decisions_batch('b', {})
+    assert clock[0] == 300
+    status[0] = 200
+    route.decisions_batch('c', {})
+    status[0] = 429
+    with pytest.raises(client.ServiceError):
+        route.decisions_batch('d', {})
+    assert clock[0] == 600
+
+
+def test_chat_quota_is_not_waited_for(monkeypatch):
+    route, clock, calls = quota_route(monkeypatch, lambda n: 429)
+    with pytest.raises(client.ServiceError):
+        route.complete([])
+    assert len(calls) == 1 and clock[0] == 0
 
 
 def test_no_replay_after_timeout(monkeypatch):
