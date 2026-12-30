@@ -76,17 +76,6 @@ def _bump_service(path: Path, repo: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_avior_go_updates_build_and_compose_defaults_together(tmp_path: Path) -> None:
-    docker = tmp_path / "Dockerfile"
-    compose = tmp_path / "compose.yaml"
-    docker.write_text("ARG MOVIE_NFO_LIB_REF=v1.2.20\nENV MOVIE_NFO_LIB_REF=${MOVIE_NFO_LIB_REF}\n")
-    compose.write_text("        MOVIE_NFO_LIB_REF: ${MOVIE_NFO_LIB_REF:-v1.2.20}\n")
-    result = _bump_service(tmp_path, "avior-go")
-    assert result.returncode == 0, result.stderr
-    assert docker.read_text() == "ARG MOVIE_NFO_LIB_REF=v1.2.21\nENV MOVIE_NFO_LIB_REF=${MOVIE_NFO_LIB_REF}\n"
-    assert compose.read_text() == "        MOVIE_NFO_LIB_REF: ${MOVIE_NFO_LIB_REF:-v1.2.21}\n"
-
-
 def test_mediamanagement_preserves_dependency_format(tmp_path: Path) -> None:
     project = tmp_path / "pyproject.toml"
     pin = '    "movie-metadata @ git+https://github.com/bmaeofu/movie_nfo_lib.git@v1.2.20",\n'
@@ -107,11 +96,11 @@ def test_llm_service_updates_only_movie_metadata(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("count", [0, 2])
-def test_avior_go_rejects_ambiguous_compose_without_partial_update(tmp_path: Path, count: int) -> None:
-    docker = tmp_path / "Dockerfile"
-    docker.write_text("ARG MOVIE_NFO_LIB_REF=v1.2.20\n")
-    (tmp_path / "compose.yaml").write_text("        MOVIE_NFO_LIB_REF: ${MOVIE_NFO_LIB_REF:-v1.2.20}\n" * count)
-    result = _bump_service(tmp_path, "avior-go")
+def test_llm_service_rejects_missing_or_duplicate_pins(tmp_path: Path, count: int) -> None:
+    requirements = tmp_path / "requirements.txt"
+    contents = "movie-metadata @ git+https://github.com/bmaeofu/movie_nfo_lib.git@v1.2.20\n" * count
+    requirements.write_text(contents)
+    result = _bump_service(tmp_path, "llm_service")
     assert result.returncode != 0
-    assert f"compose.yaml; found {count}" in result.stderr
-    assert docker.read_text() == "ARG MOVIE_NFO_LIB_REF=v1.2.20\n"
+    assert f"requirements.txt; found {count}" in result.stderr
+    assert requirements.read_text() == contents

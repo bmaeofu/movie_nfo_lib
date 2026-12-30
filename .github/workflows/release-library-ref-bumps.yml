@@ -52,12 +52,6 @@ jobs:
             repo: Avior-Mediamanagement
             base: main
             files: pyproject.toml
-          - owner: Spiritreader
-            repo: avior-go
-            base: feat/dual-os
-            files: |
-              Dockerfile
-              compose.yaml
           - owner: bmaeofu
             repo: llm_service
             base: main
@@ -94,8 +88,6 @@ jobs:
 
           dependency = r"movie-metadata @ git\+https://github\.com/bmaeofu/movie_nfo_lib\.git@"
           pins = {
-              "Dockerfile": (r"^ARG MOVIE_NFO_LIB_REF=", r"$"),
-              "compose.yaml": (r"^[ \t]*MOVIE_NFO_LIB_REF: \$\{MOVIE_NFO_LIB_REF:-", r"(?=\}$)"),
               "requirements.txt": ("^" + dependency, r"$"),
               "pyproject.toml": (r'^[ \t]*"' + dependency, r'(?=")'),
           }
