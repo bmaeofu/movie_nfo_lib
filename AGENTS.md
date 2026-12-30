@@ -87,7 +87,7 @@ generell und gehört ausschließlich hierher.
   against providers or send provider settings, cache paths or credentials.
   The gateway handles key selection and shared endpoint/model/project budgets.
 - When the gateway refuses a decision with HTTP 429, `RemoteRoute` sends the same
-  request again every 10 seconds for up to 5 minutes before the next model may
+  request again every 10 seconds for up to 2 minutes before the next model may
   answer. An empty quota is temporary and must not select a weaker model at once.
   After a full wait that route is not waited for again until a request succeeds.
   Chat requests and all other errors are never repeated by the client.

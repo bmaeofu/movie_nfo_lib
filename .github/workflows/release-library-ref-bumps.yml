@@ -169,11 +169,6 @@ jobs:
                   ),
                   rf"\g<1>{library_ref}\g<2>",
               ),
-              (
-                  Path("README.md"),
-                  re.compile(r"(?m)(MOVIE_NFO_LIB_REF` \(image default `)v[0-9]+\.[0-9]+\.[0-9]+(`)"),
-                  rf"\g<1>{library_ref}\g<2>",
-              ),
           )
           for path, pattern, replacement in patterns:
               contents = path.read_text(encoding="utf-8")
@@ -208,7 +203,6 @@ jobs:
           add-paths: |
             Dockerfile
             pyproject.toml
-            README.md
             uv.lock
           commit-message: Bump movie_nfo_lib to ${{ needs.validate-release.outputs.library_ref }}
           title: Bump movie_nfo_lib to ${{ needs.validate-release.outputs.library_ref }}

@@ -171,16 +171,16 @@ def test_spent_quota_is_waited_for_once_until_it_returns(monkeypatch):
     route, clock, calls = quota_route(monkeypatch, lambda n: status[0])
     with pytest.raises(client.ServiceError) as error:
         route.decisions_batch('a', {})
-    assert error.value.status_code == 429 and clock[0] == 300
+    assert error.value.status_code == 429 and clock[0] == 120
     with pytest.raises(client.ServiceError):
         route.decisions_batch('b', {})
-    assert clock[0] == 300
+    assert clock[0] == 120
     status[0] = 200
     route.decisions_batch('c', {})
     status[0] = 429
     with pytest.raises(client.ServiceError):
         route.decisions_batch('d', {})
-    assert clock[0] == 600
+    assert clock[0] == 240
 
 
 def test_chat_quota_is_not_waited_for(monkeypatch):

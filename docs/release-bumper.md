@@ -38,7 +38,7 @@ flowchart TD
   oder geschlossen wird.
 - `add-paths` restricts each pull request to the files listed for that consumer.
 - `avior-dedup` wird in einem separaten Job aktualisiert: Dockerfile,
-  `pyproject.toml`, README und `uv.lock` werden zusammen angepasst. Die
+  `pyproject.toml` und `uv.lock` werden zusammen angepasst. Die
   GitHub-App benötigt dafür Zugriff auf `avior-dedup`; fehlt dieser, schlägt
   nur dieser Job fehl und die übrigen Consumer-PRs bleiben erhalten.
 
@@ -49,7 +49,7 @@ Grant `movie-nfo-release-bumper` access to these repositories under `bmaeofu`:
 | Repository | PR base | Files |
 |---|---|---|
 | `bmaeofu/Avior-Mediamanagement` | `main` | `pyproject.toml` |
-| `bmaeofu/avior-dedup` | `main` | `Dockerfile`, `pyproject.toml`, `README.md`, `uv.lock` |
+| `bmaeofu/avior-dedup` | `main` | `Dockerfile`, `pyproject.toml`, `uv.lock` |
 | `bmaeofu/llm_service` | `main` | `requirements.txt` |
 
 `Spiritreader/avior-go` is managed manually. Set `MOVIE_NFO_LIB_REF` to the

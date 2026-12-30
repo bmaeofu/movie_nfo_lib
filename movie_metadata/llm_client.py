@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 import requests
 
 QUOTA_POLL_SECONDS = 10.0
-QUOTA_WAIT_SECONDS = 300.0
+QUOTA_WAIT_SECONDS = 120.0
 # Routes whose quota did not return in time. They get no further wait until a
 # request succeeds, so a spent daily limit cannot delay every single file.
 _spent_routes: set[str] = set()

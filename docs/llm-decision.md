@@ -15,7 +15,7 @@ is a result. Only unresolved genre items advance to another model. Thresholds,
 files and caches stay in the application. The gateway handles credentials,
 technical retries and parameter limits. When it refuses a decision because the
 quota is empty (HTTP 429), the client sends the same request again every
-10 seconds and logs `LLM QUOTA:` once. After 5 minutes the next model answers,
+10 seconds and logs `LLM QUOTA:` once. After 2 minutes the next model answers,
 and that route gets no further wait until one of its requests succeeds. The
 wait also applies to preflight. Other errors and chat requests are not
 repeated. `GET /v1/models` and `GET /v1/budgets`
