@@ -1,16 +1,18 @@
-"""Explicit decision endpoints and the Google Decisions API transport."""
+"""Explicit endpoints for typed decision protocols and chat completions."""
 
 import json
 import math
-import threading
 import time
 from dataclasses import dataclass, field
-from types import SimpleNamespace
-from typing import Any, Mapping
+from types import MappingProxyType, SimpleNamespace
+from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 import requests
+from httpx import InvalidURL
 from openai import OpenAI
+
+from .llm_budget import BudgetPool, DailyLimitReached, QuotaExhausted, Reservation
 
 
 DECISION_QUESTION = (
@@ -21,114 +23,136 @@ DECISION_QUESTION = (
 )
 
 
+@dataclass(frozen=True)
+class _DecisionProtocol:
+    path: str
+    input_field: str
+    auth: str
+
+    def payload(self, model: str, text: str, questions: Mapping[str, Any]) -> dict[str, Any]:
+        if self.input_field == "state":
+            questions = {key: _systemone_question(q) for key, q in questions.items()}
+        return {"model": model, self.input_field: text, "questions": questions}
+
+
+def _systemone_question(question: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Translate only typed yes/no criteria, without modifying a shared batch."""
+    criteria = question.get("criteria")
+    if question.get("type") != "noul" or not isinstance(criteria, Mapping):
+        return question
+    names = {"true_description": "true", "false_description": "false"}
+    return {**question, "criteria": {names.get(k, k): v for k, v in criteria.items()}}
+
+
+# Protocols, not provider or model names. Both return typed answers by question ID.
+DECISION_PROTOCOLS = MappingProxyType({
+    "decisions": _DecisionProtocol("/decisions", "input", "x-goog-api-key"),
+    "systemone": _DecisionProtocol("/systemone", "state", "bearer"),
+})
+
+
+def _usage_tokens(usage: Any) -> int:
+    if not isinstance(usage, dict):
+        return 0
+    total = usage.get("total_tokens")
+    if type(total) in (int, float) and math.isfinite(total) and total > 0:
+        return int(total)
+    incoming, outgoing = usage.get("input_tokens"), usage.get("output_tokens")
+    if type(incoming) is int and type(outgoing) is int and min(incoming, outgoing) >= 0:
+        return incoming + outgoing
+    return 0
+
+
+def same_movie_questions() -> dict[str, Any]:
+    return {"same_movie": {"type": "noul", "instructions": DECISION_QUESTION}}
+
+
+def same_movie_response(answers: Mapping[str, Any], tokens: int = 0) -> Any:
+    """Validate a typed plot result before adapting it to the shared chat parser."""
+    answer = answers.get("same_movie")
+    score = answer.get("noul") if isinstance(answer, dict) else None
+    if (type(score) not in (int, float) or not 0 <= score <= 1
+            or not math.isfinite(score) or answer.get("type") != "noul"):
+        raise RuntimeError("Invalid Decisions API response")
+    return SimpleNamespace(
+        choices=[SimpleNamespace(
+            message=SimpleNamespace(
+                content=f"Score: {score}\nExplanation: Decisions API probability; no generated explanation."
+            ),
+            finish_reason="stop",
+        )],
+        usage=SimpleNamespace(total_tokens=tokens),
+    )
+
+
 @dataclass
 class ConfiguredEndpoint:
-    """A configured endpoint with process-local, conservative quota accounting."""
+    """A configured endpoint with conservative quota accounting."""
 
     api: str
     base_url: str
     model: str
-    api_key: str = field(repr=False)
+    api_key: str = field(default="", repr=False)
+    credentials: tuple[str, ...] = field(default=(), repr=False, kw_only=True)
+    projects: tuple[str, ...] = field(default=(), kw_only=True)
     timeout: float = 30.0
     rpm: int | None = None
     tpm: int | None = None
     rpd: int | None = None
     client: Any = field(default=None, repr=False)
-    _events: list[list[float]] = field(default_factory=list, repr=False)
-    _cooldown_until: float = field(default=0.0, repr=False)
-    _lock: Any = field(default_factory=threading.RLock, repr=False)
+    api_key_1: str = field(default="", repr=False, kw_only=True)
+    auth: str = field(default="", kw_only=True)
+    role: str = field(default="primary", kw_only=True)
+    budget: BudgetPool = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.api in DECISION_PROTOCOLS:
+            self.auth = self.auth or DECISION_PROTOCOLS[self.api].auth
+            if self.auth not in ("bearer", "x-goog-api-key", "x-api-key"):
+                raise ValueError("AUTH must be bearer, x-goog-api-key or x-api-key")
+        elif self.auth:
+            raise ValueError("AUTH is only supported for typed decision protocols")
+        if not self.credentials:
+            self.credentials = (self.api_key,)
+            if self.api in DECISION_PROTOCOLS and self.api_key_1 and self.api_key_1 != self.api_key:
+                self.credentials += (self.api_key_1,)
+        elif len(set(self.credentials)) != len(self.credentials):
+            raise ValueError("Duplicate credentials")
+        provider = self.base_url.rstrip("/")
+        if self.api in DECISION_PROTOCOLS:
+            path = DECISION_PROTOCOLS[self.api].path
+            if urlsplit(provider).path.endswith(path):
+                provider = provider.removesuffix(path)
+        self.budget = BudgetPool(provider, self.model, self.credentials, projects=self.projects or None,
+                                 rpm=self.rpm, tpm=self.tpm, rpd=self.rpd)
         if self.api in ("openai", "ollama"):
             self.client = OpenAI(
                 base_url=self.base_url,
-                api_key=self.api_key,
+                api_key=self.credentials[0],
                 timeout=self.timeout,
                 max_retries=0,
             )
 
     def available(self) -> bool:
-        with self._lock:
-            return time.monotonic() >= self._cooldown_until
+        return self.budget.available()
 
-    def reserve(self, estimated_tokens: int) -> list[float]:
-        now = time.monotonic()
-        with self._lock:
-            self._events[:] = [event for event in self._events if now - event[0] < 86400]
-            recent = [event for event in self._events if now - event[0] < 60]
-            if now < self._cooldown_until:
-                raise RuntimeError("Endpoint is temporarily rate-limited")
-            if self.rpd is not None and len(self._events) >= self.rpd:
-                raise RuntimeError("Endpoint's process-local daily request limit reached")
-            if self.rpm is not None and len(recent) >= self.rpm:
-                raise RuntimeError("Endpoint's process-local request-per-minute limit reached")
-            if self.tpm is not None and sum(event[1] for event in recent) + estimated_tokens > self.tpm:
-                raise RuntimeError("Endpoint's process-local token-per-minute limit reached")
-            event = [now, float(estimated_tokens)]
-            self._events.append(event)
-            return event
+    def reserve(self, estimated_tokens: int) -> Reservation:
+        return self.budget.acquire(estimated_tokens, wait=False)[1]
 
-    def record_tokens(self, event: list[float], tokens: int) -> None:
-        if tokens > 0:
-            with self._lock:
-                event[1] = float(tokens)
+    def wait_for_budget(
+        self, estimated_tokens: int, *, log: Callable[[str], None] | None = None,
+    ) -> Reservation:
+        return self.budget.acquire(estimated_tokens, wait=True, log=log)[1]
 
-    def release(self, event: list[float]) -> None:
-        """Drop a reservation that never consumed provider quota."""
-        with self._lock:
-            try:
-                self._events.remove(event)
-            except ValueError:
-                pass
+    def record_tokens(self, event: Reservation, tokens: int) -> None:
+        self.budget.record_tokens(event, tokens)
 
-    def wait_for_budget(self, estimated_tokens: int) -> list[float]:
-        """Reserve budget, waiting for rolling limits and cooldown to clear."""
-        while True:
-            with self._lock:
-                now = time.monotonic()
-                self._events[:] = [
-                    event for event in self._events if now - event[0] < 86400
-                ]
-                if self.rpd is not None and len(self._events) >= self.rpd:
-                    raise RuntimeError(
-                        "Endpoint's process-local daily request limit reached"
-                    )
-                if now < self._cooldown_until:
-                    wait = min(self._cooldown_until - now, 5.0)
-                else:
-                    recent = [
-                        event for event in self._events if now - event[0] < 60
-                    ]
-                    tokens = max(1, int(estimated_tokens))
-                    if self.tpm is not None:
-                        tokens = min(tokens, self.tpm)
-                    if self.rpm is not None and len(recent) >= self.rpm:
-                        wait = min(max(0.2, 60.0 - (now - recent[0][0])), 5.0)
-                    elif (
-                        self.tpm is not None
-                        and sum(event[1] for event in recent) + tokens > self.tpm
-                    ):
-                        wait = min(max(0.2, 60.0 - (now - recent[0][0])), 5.0)
-                    else:
-                        event = [now, float(tokens)]
-                        self._events.append(event)
-                        return event
-            time.sleep(max(0.2, wait))
+    def release(self, event: Reservation) -> None:
+        self.budget.release(event)
 
-    @staticmethod
-    def _retry_after_seconds(retry_after: str | None) -> float:
-        try:
-            delay = max(1.0, float(retry_after or 60))
-            if not math.isfinite(delay):
-                delay = 60.0
-        except (TypeError, ValueError):
-            delay = 60.0
-        return delay
-
-    def rate_limited(self, retry_after: str | None) -> None:
-        delay = self._retry_after_seconds(retry_after)
-        with self._lock:
-            self._cooldown_until = max(self._cooldown_until, time.monotonic() + delay)
+    def rate_limited(self, retry_after: str | None, *, index: int = 0,
+                     event: Reservation | None = None) -> None:
+        self.budget.rate_limited(retry_after, index=index, event=event)
 
     def _decisions_request(
         self,
@@ -137,75 +161,105 @@ class ConfiguredEndpoint:
         *,
         wait: bool,
         attempts: int,
+        log: Callable[[str], None] | None = None,
+        on_request: Callable[[], None] | None = None,
     ) -> tuple[dict[str, Any], int]:
-        body = {"model": self.model, "input": input_text, "questions": questions}
+        protocol = DECISION_PROTOCOLS[self.api]
+        body = protocol.payload(self.model, input_text, questions)
         url = self.base_url.rstrip("/")
-        if not url.endswith("/decisions"):
-            url += "/decisions"
-        headers = {"x-goog-api-key": self.api_key}
+        if not url.endswith(protocol.path):
+            url += protocol.path
         estimated = max(
             1, len(json.dumps(body, ensure_ascii=False)) // 3 + 1000
         )
-        tries = max(1, int(attempts))
+        # Each credential is tried once. Only standalone callers can request
+        # another round after the entire pool has returned 429.
+        tries = len(self.budget) if self.projects else max(len(self.budget), int(attempts))
+        excluded = frozenset()
+        failure = None
+        previous = ""
         for attempt in range(tries):
-            event = (
-                self.wait_for_budget(estimated)
-                if wait
-                else self.reserve(estimated)
-            )
             try:
+                index, event = self.budget.acquire(
+                    estimated, wait=wait and not self.projects and failure is None and attempt < attempts,
+                    log=log, exclude=excluded,
+                )
+            except QuotaExhausted as exc:
+                if failure is not None:
+                    raise RuntimeError(failure) from None
+                if excluded:
+                    raise QuotaExhausted("Decisions API rate-limited (429)") from None
+                if isinstance(exc, DailyLimitReached) and log is not None:
+                    log("Decisions RPD erschöpft: Tageslimit erreicht, keine Wartezeit")
+                raise
+            try:
+                if attempt and log is not None and len(self.budget) > 1:
+                    log(f"{previous}{self.budget.label(index)}: neuer Versuch {attempt + 1}/{tries}")
+                if on_request is not None and attempt == 0:
+                    on_request()
+                key = self.credentials[index]
+                headers = {"Authorization": f"Bearer {key}"} if self.auth == "bearer" else {self.auth: key}
                 response = requests.post(
-                    url,
-                    json=body,
-                    headers=headers,
-                    timeout=self.timeout,
+                    url, json=body, headers=headers, timeout=self.timeout, allow_redirects=False,
                 )
             except requests.RequestException as exc:
+                status = None
+                error = f"Decisions request failed ({type(exc).__name__})"
+                retryable = isinstance(exc, (requests.Timeout, requests.ConnectionError,
+                                             requests.exceptions.ChunkedEncodingError))
+            except BaseException:
                 self.release(event)
-                raise RuntimeError(
-                    f"Decisions request failed ({type(exc).__name__})"
-                ) from None
-            response_headers = getattr(response, "headers", None) or {}
-            try:
-                retry_after = response_headers.get("Retry-After")
-            except AttributeError:
-                retry_after = None
-            if response.status_code == 429:
+                raise
+            else:
+                status = response.status_code
+                if 200 <= status < 300:
+                    break
+                error = f"Decisions API returned HTTP {status}"
+                retryable = status in (401, 403, 408) or 500 <= status < 600
+            excluded = excluded | {index}
+            if status != 429:
                 self.release(event)
-                self.rate_limited(retry_after)
-                if attempt + 1 >= tries:
-                    raise RuntimeError("Decisions API rate limited (429)")
-                if not wait:
-                    time.sleep(self._retry_after_seconds(retry_after) + 0.05)
+                if not retryable or len(excluded) == len(self.budget) or attempt + 1 == tries:
+                    raise RuntimeError(error)
+                previous = f"{self.budget.label(index)}: {error}; "
+                failure = error
                 continue
-            if response.status_code >= 400:
-                self.release(event)
-                raise RuntimeError(
-                    f"Decisions API returned HTTP {response.status_code}"
-                )
-            try:
-                payload = response.json()
-                if not isinstance(payload, dict):
-                    raise ValueError("payload is not an object")
-                answers = payload.get("answers")
-                if not isinstance(answers, dict) or not answers:
-                    raise ValueError("answers missing")
-                usage = payload.get("usage")
-                tokens = 0
-                if isinstance(usage, dict):
-                    raw_tokens = usage.get("total_tokens", 0)
-                    if (
-                        isinstance(raw_tokens, (int, float))
-                        and not isinstance(raw_tokens, bool)
-                        and math.isfinite(raw_tokens)
-                        and raw_tokens > 0
-                    ):
-                        tokens = int(raw_tokens)
-            except (ValueError, TypeError, AttributeError) as exc:
-                raise RuntimeError("Invalid Decisions API response") from exc
-            self.record_tokens(event, tokens)
-            return answers, tokens
-        raise RuntimeError("Decisions request failed")
+
+            retry_after = (getattr(response, "headers", None) or {}).get("Retry-After")
+            delay = self.budget.rate_limited(retry_after, event=event)
+            previous = ""
+            if log is not None:
+                message = f"{self.budget.label(index)} HTTP 429: Cooldown {delay:.2f} s"
+                if len(self.budget) == 1 and attempt + 1 < tries:
+                    message += f", neuer Versuch {attempt + 2}/{tries}"
+                    if not wait:
+                        message += f", Wartezeit {delay + 0.05:.2f} s"
+                log(message)
+            if len(excluded) == len(self.budget) and failure is not None:
+                raise RuntimeError(f"{failure}; remaining credentials rate-limited (429)")
+            if attempt + 1 >= tries:
+                raise QuotaExhausted("Decisions API rate-limited (429)")
+            if len(excluded) == len(self.budget):
+                excluded = frozenset()
+                if not wait and len(self.budget) == 1:
+                    time.sleep(delay + 0.05)
+
+        try:
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("payload is not an object")
+            answers = payload.get("answers")
+            if not isinstance(answers, dict) or not answers:
+                raise ValueError("answers missing")
+            tokens = _usage_tokens(payload.get("usage"))
+        except (ValueError, TypeError, AttributeError):
+            raise RuntimeError("Invalid Decisions API response") from None
+        self.record_tokens(event, tokens)
+        if log is not None:
+            source = "gemeldet" if tokens else "geschätzt"
+            log(f"{self.budget.label(index)} Token={tokens or estimated} ({source}), "
+                f"lokal übrig: {self.budget.remaining(index)}")
+        return answers, tokens
 
     def decisions_batch(
         self,
@@ -214,76 +268,62 @@ class ConfiguredEndpoint:
         *,
         wait: bool = False,
         attempts: int = 1,
+        log: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """POST one Decisions API batch and return its answers."""
+        """Return batch answers; optionally log usage, local budget, waits and retries.
+
+        Waiting applies to minute limits and cooldowns, never the daily limit.
+        Logs omit credentials, inputs, questions and answers.
+        """
         answers, _tokens = self._decisions_request(
             input_text,
             questions,
             wait=wait,
             attempts=attempts,
+            log=log,
         )
         return answers
 
-    def decisions(self, prompt: str) -> Any:
+    def decisions(self, prompt: str, *, on_request: Callable[[], None] | None = None) -> Any:
+        """Notify once after obtaining quota, just before sending the plot request."""
         answers, tokens = self._decisions_request(
-            prompt,
-            {
-                "same_movie": {
-                    "type": "noul",
-                    "instructions": DECISION_QUESTION,
-                }
-            },
-            wait=False,
-            attempts=1,
+            prompt, same_movie_questions(), wait=False, attempts=1,
+            log=print if len(self.budget) > 1 else None,
+            on_request=on_request,
         )
-        try:
-            answer = answers["same_movie"]
-            if not isinstance(answer, dict):
-                raise ValueError("invalid answer")
-            score = answer["noul"]
-            if (
-                answer.get("type") != "noul"
-                or isinstance(score, bool)
-                or not isinstance(score, (int, float))
-            ):
-                raise ValueError("invalid answer")
-            if not math.isfinite(score) or not 0 <= score <= 1:
-                raise ValueError("probability out of range")
-        except (ValueError, TypeError, KeyError) as exc:
-            raise RuntimeError("Invalid Decisions API response") from exc
-        return SimpleNamespace(
-            choices=[SimpleNamespace(
-                message=SimpleNamespace(
-                    content=f"Score: {score}\nExplanation: Decisions API probability; no generated explanation."
-                ),
-                finish_reason="stop",
-            )],
-            usage=SimpleNamespace(total_tokens=tokens),
-        )
+        return same_movie_response(answers, tokens)
 
 
-def load_configured_endpoints(env: Mapping[str, str]) -> list[ConfiguredEndpoint] | None:
-    """Load explicit endpoints, or return None for the legacy Ollama configuration."""
-    names = ("BASE_URL", "MODEL", "API", "API_KEY", "RPM", "TPM", "RPD", "TIMEOUT_SECONDS")
-    if not any(env.get(f"LLM_DECISION_{prefix}{name}") for prefix in ("", "FALLBACK_") for name in names):
-        return None
+def load_configured_endpoints(
+    env: Mapping[str, str], *, on_error: Callable[[str, str], None] | None = None,
+) -> list[ConfiguredEndpoint] | None:
+    """Return usable roles in order, or None when no explicit role is configured.
 
-    def load(prefix: str, required: bool) -> ConfiguredEndpoint | None:
-        values = {name: (env.get(f"LLM_DECISION_{prefix}{name}") or "").strip() for name in names}
-        if not any(values.values()) and not required:
-            return None
+    Report invalid roles independently. Without a reporter, raise only if every
+    configured role failed validation.
+    """
+    names = ("BASE_URL", "MODEL", "API", "API_KEY", "API_KEY_1", "AUTH", "RPM", "TPM", "RPD", "TIMEOUT_SECONDS")
+
+    def load(role: str, prefix: str, values: dict[str, str]) -> ConfiguredEndpoint:
         api = values["API"].lower()
-        if api not in ("decisions", "openai", "ollama"):
-            raise ValueError(f"LLM_DECISION_{prefix}API must be decisions, openai or ollama")
+        if api not in DECISION_PROTOCOLS and api not in ("openai", "ollama"):
+            protocols = ", ".join(DECISION_PROTOCOLS)
+            raise ValueError(f"LLM_DECISION_{prefix}API must be {protocols}, openai or ollama")
         for name in ("BASE_URL", "MODEL"):
             if not values[name]:
                 raise ValueError(f"LLM_DECISION_{prefix}{name} is required")
         if api != "ollama" and not values["API_KEY"]:
             raise ValueError(f"LLM_DECISION_{prefix}API_KEY is required")
-        parsed = urlsplit(values["BASE_URL"])
-        if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        try:
+            parsed = urlsplit(values["BASE_URL"])
+            port = parsed.port
+        except ValueError:
+            raise ValueError(f"LLM_DECISION_{prefix}BASE_URL is invalid") from None
+        if (parsed.scheme not in ("http", "https") or not parsed.hostname or port == 0
+                or parsed.username is not None or parsed.query or parsed.fragment
+                or any(c.isspace() for c in values["BASE_URL"])):
             raise ValueError(f"LLM_DECISION_{prefix}BASE_URL must be an HTTP(S) URL without credentials or query")
-        if api == "decisions" and parsed.scheme != "https":
+        if api in DECISION_PROTOCOLS and parsed.scheme != "https":
             raise ValueError(f"LLM_DECISION_{prefix}BASE_URL must use HTTPS for Decisions")
 
         def positive_int(name: str) -> int | None:
@@ -303,13 +343,30 @@ def load_configured_endpoints(env: Mapping[str, str]) -> list[ConfiguredEndpoint
             raise ValueError(f"LLM_DECISION_{prefix}TIMEOUT_SECONDS must be positive") from exc
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError(f"LLM_DECISION_{prefix}TIMEOUT_SECONDS must be positive")
-        return ConfiguredEndpoint(
-            api=api, base_url=values["BASE_URL"], model=values["MODEL"],
-            api_key=values["API_KEY"] or "ollama", timeout=timeout,
-            rpm=positive_int("RPM"), tpm=positive_int("TPM"), rpd=positive_int("RPD"),
-        )
+        rpm, tpm, rpd = positive_int("RPM"), positive_int("TPM"), positive_int("RPD")
+        try:
+            return ConfiguredEndpoint(
+                role=role, api=api, base_url=values["BASE_URL"], model=values["MODEL"],
+                api_key=values["API_KEY"] or "ollama", timeout=timeout,
+                api_key_1=values["API_KEY_1"] if api in DECISION_PROTOCOLS else "",
+                auth=values["AUTH"].lower(), rpm=rpm, tpm=tpm, rpd=rpd,
+            )
+        except (InvalidURL, ValueError):
+            field_name = "AUTH" if values["AUTH"] else "BASE_URL"
+            raise ValueError(f"LLM_DECISION_{prefix}{field_name} is invalid") from None
 
-    primary = load("", True)
-    fallback = load("FALLBACK_", False)
-    assert primary is not None
-    return [primary] + ([fallback] if fallback is not None else [])
+    endpoints = []
+    errors = []
+    for role, prefix in (("primary", ""), ("fallback", "FALLBACK_")):
+        values = {name: (env.get(f"LLM_DECISION_{prefix}{name}") or "").strip() for name in names}
+        if not any(values.values()):
+            continue
+        try:
+            endpoints.append(load(role, prefix, values))
+        except ValueError as exc:
+            errors.append(str(exc))
+            if on_error is not None:
+                on_error(role, errors[-1])
+    if not endpoints and errors and on_error is None:
+        raise ValueError("; ".join(errors))
+    return endpoints if endpoints or errors else None

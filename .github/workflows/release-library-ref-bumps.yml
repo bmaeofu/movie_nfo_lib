@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  bump-consumer-refs:
+  validate-release:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -40,144 +40,95 @@ jobs:
           fi
           echo "library_ref=$REQUESTED_LIBRARY_REF" >> "$GITHUB_OUTPUT"
 
+  bump-service-refs:
+    needs: validate-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - owner: bmaeofu
+            repo: Avior-Mediamanagement
+            base: main
+            files: pyproject.toml
+          - owner: bmaeofu
+            repo: llm_service
+            base: main
+            files: requirements.txt
+          - owner: Spiritreader
+            repo: avior-go
+            base: feat/dual-os
+            files: |
+              Dockerfile
+              compose.yaml
+    steps:
       - name: Create scoped GitHub App token
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
           client-id: ${{ vars.RELEASE_BUMPER_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_BUMPER_PRIVATE_KEY }}
-          owner: bmaeofu
-          repositories: |
-            add_rating-ui
-            movie-scraper-ui
-            Avior-Mediamanagement
+          owner: ${{ matrix.owner }}
+          repositories: ${{ matrix.repo }}
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Check out add_rating-ui
+      - name: Check out ${{ matrix.repo }}
         uses: actions/checkout@v6
         with:
-          repository: bmaeofu/add_rating-ui
-          ref: main
-          path: add_rating-ui
-          token: ${{ steps.app-token.outputs.token }}
-          persist-credentials: false
-
-      - name: Check out movie-scraper-ui
-        uses: actions/checkout@v6
-        with:
-          repository: bmaeofu/movie-scraper-ui
-          ref: main
-          path: movie-scraper-ui
-          token: ${{ steps.app-token.outputs.token }}
-          persist-credentials: false
-
-      - name: Check out Avior-Mediamanagement
-        uses: actions/checkout@v6
-        with:
-          repository: bmaeofu/Avior-Mediamanagement
-          ref: main
-          path: Avior-Mediamanagement
+          repository: ${{ matrix.owner }}/${{ matrix.repo }}
+          ref: ${{ matrix.base }}
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       - name: Update pinned library refs
         env:
-          LIBRARY_REF: ${{ steps.release.outputs.library_ref }}
+          LIBRARY_REF: ${{ needs.validate-release.outputs.library_ref }}
+          PIN_FILES: ${{ matrix.files }}
         run: |
           python3 - <<'PY'
           import os
           import re
           from pathlib import Path
 
-          library_ref = os.environ["LIBRARY_REF"]
-
-          # Two shapes: the UIs pin the ref in a Dockerfile build argument,
-          # Avior-Mediamanagement pins it as a PEP 508 dependency in pyproject.toml.
-          dockerfile_pattern = re.compile(r"(?m)^ARG MOVIE_NFO_LIB_REF=[^\r\n]*$")
-          pyproject_pattern = re.compile(
-              r'(?m)^(\s*"movie-metadata @ git\+https://github\.com/bmaeofu/'
-              r'movie_nfo_lib\.git@)v[0-9]+\.[0-9]+\.[0-9]+(")'
-          )
-
-          updates = (
-              (
-                  Path("add_rating-ui/Dockerfile"),
-                  dockerfile_pattern,
-                  f"ARG MOVIE_NFO_LIB_REF={library_ref}",
-              ),
-              (
-                  Path("movie-scraper-ui/Dockerfile"),
-                  dockerfile_pattern,
-                  f"ARG MOVIE_NFO_LIB_REF={library_ref}",
-              ),
-              (
-                  Path("Avior-Mediamanagement/pyproject.toml"),
-                  pyproject_pattern,
-                  rf"\g<1>{library_ref}\g<2>",
-              ),
-          )
-
-          for path, pattern, replacement in updates:
-              contents = path.read_text(encoding="utf-8")
-              updated, count = pattern.subn(replacement, contents)
+          dependency = r"movie-metadata @ git\+https://github\.com/bmaeofu/movie_nfo_lib\.git@"
+          pins = {
+              "Dockerfile": (r"^ARG MOVIE_NFO_LIB_REF=", r"$"),
+              "compose.yaml": (r"^[ \t]*MOVIE_NFO_LIB_REF: \$\{MOVIE_NFO_LIB_REF:-", r"(?=\}$)"),
+              "requirements.txt": ("^" + dependency, r"$"),
+              "pyproject.toml": (r'^[ \t]*"' + dependency, r'(?=")'),
+          }
+          updates = {}
+          for name in os.environ["PIN_FILES"].splitlines():
+              path = Path(name)
+              prefix, suffix = pins[name]
+              pattern = re.compile(rf"({prefix})v[0-9]+\.[0-9]+\.[0-9]+{suffix}", re.MULTILINE)
+              updated, count = pattern.subn(r"\g<1>" + os.environ["LIBRARY_REF"], path.read_text(encoding="utf-8"))
               if count != 1:
-                  raise RuntimeError(
-                      f"Expected one library ref in {path}; found {count}"
-                  )
-              path.write_text(updated, encoding="utf-8", newline="")
+                  raise RuntimeError(f"Expected one library ref in {path}; found {count}")
+              updates[path] = updated
+          for path, contents in updates.items():
+              path.write_text(contents, encoding="utf-8", newline="")
           PY
 
-      - name: Open add_rating-ui version PR
+      - name: Open ${{ matrix.repo }} version PR
         uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ steps.app-token.outputs.token }}
-          path: add_rating-ui
-          base: main
-          branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}
+          base: ${{ matrix.base }}
+          branch: automation/movie-nfo-lib-${{ needs.validate-release.outputs.library_ref }}
           delete-branch: true
-          add-paths: Dockerfile
-          commit-message: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
-          title: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
+          add-paths: ${{ matrix.files }}
+          commit-message: Bump movie_nfo_lib to ${{ needs.validate-release.outputs.library_ref }}
+          title: Bump movie_nfo_lib to ${{ needs.validate-release.outputs.library_ref }}
           body: |
-            Updates `MOVIE_NFO_LIB_REF` to `${{ steps.release.outputs.library_ref }}`.
-
-            Triggered by the corresponding release tag in `movie_nfo_lib`.
-
-      - name: Open movie-scraper-ui version PR
-        uses: peter-evans/create-pull-request@v8
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          path: movie-scraper-ui
-          base: main
-          branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}
-          delete-branch: true
-          add-paths: Dockerfile
-          commit-message: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
-          title: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
-          body: |
-            Updates `MOVIE_NFO_LIB_REF` to `${{ steps.release.outputs.library_ref }}`.
-
-            Triggered by the corresponding release tag in `movie_nfo_lib`.
-
-      - name: Open Avior-Mediamanagement version PR
-        uses: peter-evans/create-pull-request@v8
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          path: Avior-Mediamanagement
-          base: main
-          branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}
-          delete-branch: true
-          add-paths: pyproject.toml
-          commit-message: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
-          title: Bump movie_nfo_lib to ${{ steps.release.outputs.library_ref }}
-          body: |
-            Updates the pinned `movie-metadata` dependency to `${{ steps.release.outputs.library_ref }}`.
+            Updates the pinned `movie_nfo_lib` version to `${{ needs.validate-release.outputs.library_ref }}`.
 
             Triggered by the corresponding release tag in `movie_nfo_lib`.
 
   bump-avior-dedup:
-    needs: bump-consumer-refs
+    needs: validate-release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -204,7 +155,7 @@ jobs:
       - name: Update pinned library refs
         working-directory: avior-dedup
         env:
-          LIBRARY_REF: ${{ needs.bump-consumer-refs.outputs.library_ref }}
+          LIBRARY_REF: ${{ needs.validate-release.outputs.library_ref }}
         run: |
           python3 - <<'PY'
           import os
@@ -224,11 +175,6 @@ jobs:
                       r'(?m)^(movie-metadata = \{ git = "https://github\.com/bmaeofu/'
                       r'movie_nfo_lib", tag = ")v[0-9]+\.[0-9]+\.[0-9]+(" \})$'
                   ),
-                  rf"\g<1>{library_ref}\g<2>",
-              ),
-              (
-                  Path("README.md"),
-                  re.compile(r"(?m)(MOVIE_NFO_LIB_REF` \(image default `)v[0-9]+\.[0-9]+\.[0-9]+(`)"),
                   rf"\g<1>{library_ref}\g<2>",
               ),
           )
@@ -260,16 +206,15 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           path: avior-dedup
           base: main
-          branch: automation/movie-nfo-lib-${{ needs.bump-consumer-refs.outputs.library_ref }}
+          branch: automation/movie-nfo-lib-${{ needs.validate-release.outputs.library_ref }}
           delete-branch: true
           add-paths: |
             Dockerfile
             pyproject.toml
-            README.md
             uv.lock
-          commit-message: Bump movie_nfo_lib to ${{ needs.bump-consumer-refs.outputs.library_ref }}
-          title: Bump movie_nfo_lib to ${{ needs.bump-consumer-refs.outputs.library_ref }}
+          commit-message: Bump movie_nfo_lib to ${{ needs.validate-release.outputs.library_ref }}
+          title: Bump movie_nfo_lib to ${{ needs.validate-release.outputs.library_ref }}
           body: |
-            Updates the pinned `movie-metadata` dependency to `${{ needs.bump-consumer-refs.outputs.library_ref }}`.
+            Updates the pinned `movie-metadata` dependency to `${{ needs.validate-release.outputs.library_ref }}`.
 
             Triggered by the corresponding release tag in `movie_nfo_lib`.

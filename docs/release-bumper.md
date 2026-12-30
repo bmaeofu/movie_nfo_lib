@@ -1,8 +1,7 @@
 # Release-Bumper: Consumer-Refs automatisch aktualisieren
 
-Der Workflow `.github/workflows/release-library-ref-bumps.yml` hält die
-Consumer-Repos auf dem neuesten Library-Tag. Er aktualisiert je nach Repo den
-Dockerfile-Build-Argument-Ref oder den `movie-metadata`-Pin in `pyproject.toml`.
+`.github/workflows/release-library-ref-bumps.yml` proposes a library tag in a
+separate pull request for each consumer. It does not merge or deploy changes.
 
 ## 1. Auslöser
 
@@ -25,25 +24,38 @@ weiterhin separat erstellt und gepusht werden.
 ```mermaid
 flowchart TD
   A[Tag vX.Y.Z oder workflow_dispatch] --> B[Ref validieren: Format + Tag existiert]
-  B --> C[App-Token erzeugen<br/>Contents+PR write, nur gelistete Repos]
-  C --> D[Consumer-Repos @ main auschecken]
+  B --> C[Create one App token per consumer]
+  C --> D[Check out each consumer's target branch]
   D --> E[Python: gepinnte Library-Refs ersetzen<br/>genau 1 Treffer je Datei]
   E --> F[create-pull-request je Repo<br/>Branch automation/movie-nfo-lib-X.Y.Z]
 ```
 
-- Der Python-Schritt verlangt **genau einen** Treffer je Ziel-Datei. Das betrifft
-  die UI-Dockerfiles und `Avior-Mediamanagement/pyproject.toml`. Bei 0 oder 2
-  Treffern bricht der Lauf ab, statt ein falsches Repo zu ändern.
+- Each pin must match exactly once. Missing or duplicate pins fail the affected
+  job before it opens a pull request.
 - Die PRs entstehen mit dem **App-Token**, nicht mit `GITHUB_TOKEN`. Dadurch
   laufen die normalen PR-Checks der Consumer-Repos an.
 - `delete-branch: true` entfernt den Automations-Branch, wenn der PR gemerged
   oder geschlossen wird.
-- `add-paths` begrenzt jeden PR auf die geänderte Datei (`Dockerfile` bzw.
-  `pyproject.toml`).
+- `add-paths` restricts each pull request to the files listed for that consumer.
 - `avior-dedup` wird in einem separaten Job aktualisiert: Dockerfile,
-  `pyproject.toml`, README und `uv.lock` werden zusammen angepasst. Die
+  `pyproject.toml` und `uv.lock` werden zusammen angepasst. Die
   GitHub-App benötigt dafür Zugriff auf `avior-dedup`; fehlt dieser, schlägt
   nur dieser Job fehl und die übrigen Consumer-PRs bleiben erhalten.
+
+After tag validation, each consumer runs independently. A missing permission
+for one repository does not cancel the other updates.
+Install `movie-nfo-release-bumper` under each owner and grant access to:
+
+| Repository | PR base | Files |
+|---|---|---|
+| `bmaeofu/Avior-Mediamanagement` | `main` | `pyproject.toml` |
+| `bmaeofu/avior-dedup` | `main` | `Dockerfile`, `pyproject.toml`, `uv.lock` |
+| `bmaeofu/llm_service` | `main` | `requirements.txt` |
+| `Spiritreader/avior-go` | `feat/dual-os` | `Dockerfile`, `compose.yaml` |
+
+For `avior-go`, the PR updates both build defaults together. To use the merged
+version, remove any `MOVIE_NFO_LIB_REF` override from each Komodo stack, then
+rebuild and deploy. Restarting an existing container does not update the library.
 
 ## 3. Credentials
 
@@ -63,39 +75,25 @@ scheitert dann mit 404, obwohl die Installation existiert.
 
 ## 4. Weiteres Consumer-Repo hinzufügen
 
-1. **App-Installation erweitern:** App → *Install App* → Repository-Zugriff um
-   das neue Repo ergänzen. Neue Credentials sind nicht nötig.
-2. **Workflow an vier Stellen ergänzen:**
-
-   | Stelle | Änderung |
-   |---|---|
-   | `Create scoped GitHub App token` → `repositories:` | Repo-Namen ergänzen (exakter GitHub-Name) |
-   | Neuer `Check out …`-Step | `repository: bmaeofu/<repo>`, `ref: main`, lokaler `path`, App-Token und `persist-credentials: false` |
-   | `Update pinned library refs` (Python) | Datei und passendes Muster für Dockerfile-ARG oder `pyproject.toml` ergänzen |
-   | Neuer PR-Step | `create-pull-request` mit lokalem `path`, `base: main`, `branch: automation/movie-nfo-lib-${{ steps.release.outputs.library_ref }}` und `add-paths` für die geänderte Datei |
-
-   Derzeitige Ziele: `add_rating-ui` und `movie-scraper-ui` (je `Dockerfile`),
-   `Avior-Mediamanagement` (`pyproject.toml`) und `avior-dedup` (separater
-   Job für Dockerfile, `pyproject.toml`, README und `uv.lock`).
-
-3. **Ziel-Repo vorbereiten:** Auf `main` genau eine passende Pin-Zeile. Im
-   Dockerfile: `ARG MOVIE_NFO_LIB_REF=…`; in `pyproject.toml`:
-   `"movie-metadata @ git+https://github.com/bmaeofu/movie_nfo_lib.git@vX.Y.Z"`.
-   Die GitHub App muss Zugriff auf jedes gelistete Repo haben; sonst scheitert
-   der Token-Schritt oder Checkout und der gesamte Job stoppt, bevor PRs öffnen.
-4. **Prüfen ohne neuen Tag:** *Actions* → *Open consumer PRs for library
-   releases* → *Run workflow* → `library_ref` z. B. `v1.0.80`.
+1. Grant the GitHub App access to the repository under its owner.
+2. Add `owner`, `repo`, `base` and `files` to the `bump-service-refs` matrix.
+   List one path per line. The same paths limit the pull request.
+3. Check that the target branch has exactly one supported pin per file. Add a
+   pattern and a test in `tests/test_release_bumper.py` for new file formats.
+   Use a separate job for custom tooling such as the `avior-dedup` lock update.
+4. To propose an existing tag without releasing a new version, use *Actions* →
+   *Open consumer PRs for library releases* → *Run workflow* on `master`.
+   Set `library_ref` to the desired tag. This runs for all active consumers.
 
 ## 5. Prüfen, ob der Bumper gearbeitet hat
 
 ```shell
 git -C <consumer-repo> ls-remote --heads origin 'automation/movie-nfo-lib-*'
-git -C <consumer-repo> diff --stat origin/main origin/automation/movie-nfo-lib-vX.Y.Z
+git -C <consumer-repo> diff --stat origin/<base-branch> origin/automation/movie-nfo-lib-vX.Y.Z
 ```
 
 - Branch vorhanden → der App-Token funktioniert und der PR wurde erzeugt.
-- Kein Diff gegen `main` → der Ref ist bereits manuell nachgezogen; der PR ist
-  gegenstandslos und kann geschlossen werden.
+- No diff against the target branch means the pin is already current.
 - Branch vorhanden, aber kein PR → *Pull requests* des Repos prüfen; ohne
   `pull-requests: write` scheitert nur der PR-Step.
 

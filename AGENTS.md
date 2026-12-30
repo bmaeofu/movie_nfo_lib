@@ -6,7 +6,9 @@
 - Install in applications via `pip install movie-metadata @ git+https://…@<tag>` (privates Git-Repo, Build-Arg `GIT_TOKEN`).
 - Releases: Ein Tag `vX.Y.Z` löst `.github/workflows/release-library-ref-bumps.yml` aus, das in den Consumer-Repos `ARG MOVIE_NFO_LIB_REF` per PR aktualisiert. Ablauf, Credentials und das Hinzufügen weiterer Consumer stehen in `docs/release-bumper.md`.
 - Importe aus dieser Library bleiben hier; Konsumenten kopieren keinen Library-Code. Verhaltens-Änderungen wirken auf ALLE Konsumenten und müssen mit dem Besitzer abgestimmt werden.
-- Module: `config.py` (RunConfig), `text_utils.py`, `metadata.py`, `apis.py`, `llm.py`, `nfo_xml.py`, `candidates.py`. `nfo_template.nfo` als Paket-Daten für die NFO-Erstellung.
+- Module: `config.py` (RunConfig), `text_utils.py`, `metadata.py`, `apis.py`, `llm.py`, `nfo_xml.py`, `candidates.py`, `suffixes.py`, `moves.py`. `nfo_template.nfo` als Paket-Daten für die NFO-Erstellung.
+- Dateiendungen: `movie_metadata/suffixes.py` ist die **einzige** Definition aller Video- und Sibling-Suffixe (`ALL_SUFFIXES`, `VIDEO_SUFFIXES`, `STRIP_EXTENSIONS`, `match_suffix()`, `strip_to_stem()`). Die Medialibrary nutzt `.mkv` (Avior-go) und externe `.mp4`; deren Sidecars werden über `ALL_SUFFIXES` verarbeitet. Recording-Drive-Formate (`.ts`, `.mpg`) und Audio (`.mp2`, wie `.ac3`) sind keine Medialibrary-Suffixe. `ALL_SUFFIXES` ist deterministisch längste-zuerst sortiert (z. B. `.mkv.INFO.log` vor `.log`, `.plot.txt` vor `.txt`); diese Reihenfolge ist für Greedy-Matching Pflicht. Konsumenten (Dedup, Searchmove, Move Transcoded, Add Rating, Scraper) importieren ausschließlich diese Tabellen und definieren keine eigenen Kopien oder YAML-Listen.
+- Movie-Moves: `movie_metadata/moves.py` ist die **einzige** Implementierung für Medialibrary-Movie-Moves (`safe_move_file()`, `safe_move_dir()`, `find_related_files()`, `move_set()`, `move_set_atomic()`, `list_directories()`, `move_recordings()`, `save_last_move()`, `undo_last_move()`). Konsumenten (Dedup, Searchmove, Move Transcoded, DVBviewer_timer) nutzen diese Funktionen statt eigener `shutil.move`/`os.rename`-Pfade. Verzeichnis-Permissions werden als optionaler Callback `copy_dir_permissions` übergeben, damit die Library nicht von `avior_dedup` abhängt. Kein Overwrite; Copy-Fallback nur bei bestätigtem Cross-Device-Rename-Fehler (`EXDEV`/Windows `ERROR_NOT_SAME_DEVICE`), Größenverifikation, Rollback bei Verify-Fehler. Bewusst ausgenommen: `move_transcoded/cleanup.py` (injiziertes `MemFs` Merge/Collapse), `add_rating/scanner.py::_rename_cleaned_sibling_set` (In-Place-NFO-Cleanup), State-/Config-/Plan-Dateien sowie DVBviewer-Pool-Wartung (`maintenance.py::move_to_archive`, `tools/consolidate_series_dirs.py`).
 
 ## 2. Metadaten-Extraktion: Land & Jahr
 
@@ -79,19 +81,64 @@ generell und gehört ausschließlich hierher.
 
 ## 3. LLM-Client-Architektur (movie_metadata/llm.py)
 
+- Service consumers set only `LLM_SERVICE_URL`. The caller builds prompts,
+  performs preflight and evaluates replies using the ordered `/v1/tasks`
+  descriptors and generic Decisions and Chat transports. Never retry directly
+  against providers or send provider settings, cache paths or credentials.
+  The gateway handles key selection and shared endpoint/model/project budgets.
+- When the gateway refuses a decision with HTTP 429, `RemoteRoute` sends the same
+  request again every 10 seconds for up to 2 minutes before the next model may
+  answer. An empty quota is temporary and must not select a weaker model at once.
+  After a full wait that route is not waited for again until a request succeeds.
+  Chat requests and all other errors are never repeated by the client.
+- Configure `LLM_BUDGET_DB` on the service before startup. Use BudgetPool for
+  every inference request, including preflight and retries. Reserve before
+  sending, reconcile actual usage, and record 429 cooldowns atomically. Never
+  hold a database transaction while waiting for the network or a quota window.
+
 - Optional `LLM_DECISION_*` configures explicit primary/fallback endpoints with
-  `API=decisions|openai|ollama`; it replaces the legacy Ollama endpoint
-  configuration. Existing `OLLAMA_*`-only setups remain unchanged. See
+  `API=decisions|systemone|openai|ollama`. Explicit endpoints are primary; the local
+  `OLLAMA_*` instances remain available as the fallback chain
+  (`PREFERRED -> FALLBACK -> LOCAL_PREFERRED -> LOCAL_FALLBACK`). Existing
+  `OLLAMA_*`-only setups remain unchanged (`PREFERRED -> FALLBACK`). See
   `docs/llm-decision.md` for quota, cloud privacy and preflight semantics.
-- Google Decisions returns a same-film probability, used directly as the plot
+- Validate each explicit endpoint independently. Preserve the surviving role
+  and report only sanitized configuration errors. On auth or transient request
+  failure, try the other eligible project key before switching models.
+- `LLM_DECISION_INDEPENDENT_QUOTAS=1|true|yes|on` requires two explicit
+  Decisions endpoints. Keep the preflight selection across runtime failures,
+  never load-balance or fall back on a valid low score. Default mode still
+  pins a successful fallback. Serialize each endpoint separately. Notify
+  `plot_comparison_scope` only after reserving quota for an actual primary
+  to secondary fallback, never on a key switch, preflight or cache hit.
+  `comparison_client_key()` tracks the actual client per context. Use
+  `before_plot_write()` before report or consumer writes, outside request locks.
+- Select typed decision transports by protocol, not by hostname or model name.
+  `decisions` and `systemone` can be mixed; use the protocol's default auth unless
+  `AUTH` explicitly selects bearer, x-goog-api-key or x-api-key.
+- A typed decision returns a same-film probability, used directly as the plot
   score; existing thresholds are not yet calibrated for that model. Its typed
   question does not use a model-specific text prompt. Endpoint rate counters
-  are process-local and protected by a lock; provider-side quotas remain
+  are shared through SQLite when configured, otherwise process-local; provider-side quotas remain
   authoritative.
-- `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client", "model"}`; beide Keys sind
+- Decisions endpoints accept an optional `API_KEY_1` under either prefix for a
+  second independent project. Apply the same limits separately per key, rotate
+  ties, and try available capacity on the same model before model fallback.
+  Never include credential values in logs or endpoint representations.
+- `ConfiguredEndpoint.decisions_batch(..., log=callback)` optionally reports
+  token usage, remaining local RPM/TPM/RPD, wait reasons and durations, HTTP 429
+  retries and daily exhaustion. Never log credentials or payloads. `wait=True`
+  waits for minute limits and cooldowns, not for the daily budget to reset.
+- `CLIENTS`-Dict mappt Instanz-Keys auf `{"base_url", "api_key", "client", "model"}`; die legacy Keys sind
   OpenAI-kompatible Clients auf Ollama (`api_key` wörtlich `"ollama"`):
   `"ollama_instance"` (`OLLAMA_BASE_URL`) und `"fallback_ollama_instance"` (`OLLAMA_BASE_URL_FALLBACK`).
-- `PREFERRED = "ollama_instance"`, `FALLBACK = "fallback_ollama_instance"`. Diese Keys sind hartcodiert — NIE umbenennen.
+  Bei expliziter `LLM_DECISION_*`-Konfiguration bleiben die lokalen Ollama-Instanzen
+  zusätzlich als `"local_ollama_instance"` (`LOCAL_PREFERRED`) und
+  `"local_fallback_ollama_instance"` (`LOCAL_FALLBACK`, `OLLAMA_MODEL_FALLBACK`
+  oder `OLLAMA_MODEL`) erhalten; ohne lokale URL/Modell werden sie nicht angelegt.
+- `PREFERRED = "ollama_instance"`, `FALLBACK = "fallback_ollama_instance"`; lokale
+  Fallback-Keys sind `LOCAL_PREFERRED = "local_ollama_instance"` und
+  `LOCAL_FALLBACK = "local_fallback_ollama_instance"`. Diese Keys sind hartcodiert — NIE umbenennen.
 - **Instanzabhängige Modelle:** jede Instanz kann ein eigenes Modell hosten —
   `"model"` = `OLLAMA_MODEL` bzw. `OLLAMA_MODEL_FALLBACK`. `model_for_client(client_key, requested)`
   liefert das Instanzmodell, sonst das angeforderte Rollen-Modell (bisheriges Verhalten).
@@ -101,11 +148,13 @@ generell und gehört ausschließlich hierher.
   (Antwort kann je Instanz abweichen). `describe_llm_models()` liefert `Instanz=Modell` für Logs.
 - Modelle: `DEEPMODEL` (env `OLLAMA_MODEL`) ist das angeforderte Rollen-Modell; `FASTMODEL` ist `None`
   (kein Fast-LLM-Call — der „FAST CHECK" in `smart_compare` ist nur eine Textlängenprüfung).
-- `get_client_for_call()` lazily selects the process's run client once; it does not re-probe or switch back to `PREFERRED` before each LLM request. `ensure_llm_preflight()` selects once before processing and is idempotent for that run/model. A failed LLM request may still trigger the existing one-call alternate-instance fallback.
+- `get_client_for_call()` lazily selects the process's run client once; it does not re-probe or switch back to `PREFERRED` before each LLM request. `ensure_llm_preflight()` selects the first functional candidate in `_candidate_client_keys()` once before processing and is idempotent for that run/model. A failed LLM request may still try the remaining candidates in chain order (`_llm_call_with_client_fallback()`).
+- `ensure_llm_preflight()` prüft die Kandidaten tatsächlich: Legacy-/lokale Ollama-Instanzen über `/models` (plus Modell-Match/Mini-Completion), explizite `ConfiguredEndpoint`s über einen echten Mini-Request (`API=decisions`: `POST /decisions` mit `input="preflight"`; `openai`/`ollama`: Mini-Completion-Ping). Ist kein Kandidat funktionsfähig, wirft es `RuntimeError`; Aufrufer müssen den Lauf davor abbrechen. Bei explizitem Chain-Modus wird pro Kandidat vor dem Probe das jeweilige Prompt-Mapping geprüft; ein ungemappter Kandidat wird übersprungen, und nur wenn kein Kandidat funktioniert, bricht der Preflight ab. Bei reinem Legacy-Modus werden weiterhin beide Prompt-Mappings vorab geprüft.
+- `LLM PREFLIGHT:` meldet auf stdout ohne Debug-Flag Reihenfolge, Rolle, API, Modell, Prüfergebnis bzw. Grund für das Überspringen und Auswahl oder Abbruch. Die Rolle aus der Konfiguration ableiten, nicht aus dem historischen Ollama-Key. Keine zusätzlichen Probes, URLs, Schlüssel, Antwortinhalte oder rohen Fehlermeldungen ausgeben.
 - **Model-specific plot prompts:** `movie_metadata/llm_prompts.json` owns `default_prompt`, model-to-prompt assignments, and prompt-file references (`prompt_files`). Prompt text lives in UTF-8 plain-text files under `movie_metadata/prompts/*.txt`; edit or paste it directly in a text editor without JSON escaping. The Q5 and Q3 model mappings use `llama3_q5` and `llama31_q3`.
   `default_prompt` may be absent or empty; in that case every effective model on both instances must match an exact or prefix mapping. An unmapped model raises `PromptConfigurationError` during preflight (or before comparison for direct callers); never substitute another model's prompt or convert this configuration error to a zero score.
   `smart_compare()` resolves the prompt from the model passed to each actual request, including request-level fallback. `pyproject.toml` packages the JSON and text files, and `_smart_compare_cache_key()` hashes the configured prompt contents. Regression tests live in `tests/test_llm_instance_models.py`.
-- `ensure_llm_preflight()` validates prompt mappings for both possible instance models before processing, and must run before processing when plot comparison is enabled. Never bypass it.
+- `ensure_llm_preflight()` muss vor der Verarbeitung laufen, wenn Plot-Vergleich aktiv ist, und darf nie umgangen werden. Legacy validiert beide Prompt-Mappings vorab; im expliziten Chain-Modus wird jeder Kandidat vor seinem Probe validiert (siehe oben). Ein ungemapptes Modell wird nie durch ein anderes Modell-Prompt ersetzt.
 - `LLM_TIMEOUT` (env `ADD_RATING_LLM_TIMEOUT`, Default `2.0`), `DEBUG_LLM_SELECTION` (env `ADD_RATING_DEBUG_LLM=1`).
 - `LLM_REASONING_EFFORT` (env `OLLAMA_REASONING_EFFORT`): steuert das Modell-Denken über die
   OpenAI-kompatible Schnittstelle. `none` schaltet Reasoning ab — bei Thinking-Modellen
@@ -124,6 +173,14 @@ generell und gehört ausschließlich hierher.
 - Globale mutable Caches (`UNAVAILABLE_MODELS_BY_CLIENT`, `VERIFIED_MODELS_BY_CLIENT`, `SMART_COMPARE_CACHE`, `active_client_key`) sind per `threading.RLock` geschützt. NIE neuen globalen mutable State ohne Lock anlegen.
 
 ### 3.1 Automatische Token-Erhöhung (NIE entfernen)
+
+- In service mode, each plot chat step starts at the gateway's `max_tokens`
+  (provider default when null) and retries only up to `max_output_tokens`.
+  Never override that budget with caller settings or carry it into a fallback.
+  Without a ceiling, make one attempt at the route's initial budget or leave
+  the provider default in place. Typed Decisions have no generation budget.
+  The local escalation formula and `RunConfig` write-back below apply only
+  to direct provider calls.
 
 `run_llm_with_retries()` ist der Pflicht-Wrapper um `run_llm()`: bei abgeschnittener
 Antwort (`finish_reason == "length"`) wird das Budget **schrittweise** um `step`
@@ -146,6 +203,8 @@ folgende Aufrufe davon profitieren.
 ## 4. Caching (NICHT UMGEHEN)
 
 - `SMART_COMPARE_CACHE`: dedupliziert identische `smart_compare()`-Aufrufe (strikter Identitäts-Key). Aufrufer MÜSSEN `smart_compare_cached()` nutzen, nie roh `smart_compare()`.
+- Concurrent identical comparisons share in-flight results, including client
+  provenance. Never cache LLM errors or wait under the shared cache lock.
 - `evaluated_candidates` (in der Kandidaten-Suche): cached bereits bewertete TMDb-IDs über Jahr-Fallback-Iterationen. NIE eine bereits bewertete Kandidaten-ID neu abrufen/bewerten.
 
 ## 5. Relaxed-Fallback-Pfad (candidates.py)
@@ -153,7 +212,7 @@ folgende Aufrufe davon profitieren.
 Wenn das primäre Filter alle Kandidaten entfernt (oft durch geringe mehrsprachige Titel-Ähnlichkeit):
 1. Rohe TMDb-Ergebnisse ohne Titel-Ähnlichkeits-Filter neu bewerten.
 2. TMDb-Plot je Kandidat gegen die lokale `.txt`-Description via `smart_compare_cached()`.
-3. `plot_llm_threshold = 0.75`; nur Kandidaten darüber gehen in die volle Bewertung via `compare_nfo_with_external()`.
+3. `cfg.plot_llm_threshold` (Default `0.80`, konfigurierbar über `--plot-llm-threshold` in den Konsumenten); nur Kandidaten darüber gehen in die volle Bewertung via `compare_nfo_with_external()`.
 4. Log-Zeilen mit lesbarem Titel (nicht nur numerischer TMDb-ID).
 5. Titel-Enthält-Fallback nach erfolglosen Jahres-Offsets; Akzeptanzschwelle `low_score_threshold`.
 

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from movie_metadata import llm
 from movie_metadata.config import DEEPMODEL
-from movie_metadata.llm_provider import ConfiguredEndpoint
+from movie_metadata.llm_provider import ConfiguredEndpoint, DECISION_PROTOCOLS
 from movie_metadata.text_utils import read_text_raw
 
 _PLOT_RE = re.compile(r"(?s)^NFO:\r?\n(.*?)\r?\n______\r?\n\r?\nTXT:\r?\n(.*?)\r?\n#####", re.MULTILINE)
@@ -53,7 +53,7 @@ def main() -> int:
         if info.get("disabled"):
             continue
         endpoint = info.get("endpoint")
-        if not isinstance(endpoint, ConfiguredEndpoint) or endpoint.api != "decisions":
+        if not isinstance(endpoint, ConfiguredEndpoint) or endpoint.api not in DECISION_PROTOCOLS:
             print("Configure only Decisions endpoints for this comparison.", file=sys.stderr)
             return 1
     selected = random.Random(args.seed).sample(cases, min(args.limit, len(cases)))

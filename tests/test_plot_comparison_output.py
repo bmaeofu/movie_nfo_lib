@@ -142,10 +142,7 @@ def test_llm_execution_time_and_endpoint_are_written_to_output_and_log(
 
     llm.compare_nfo_with_external(root, base, outfile, log_file, _config())
 
-    timing_line = "LLM plot comparison time: 0.542s"
-    instance_line = "LLM instance used: ollama_instance url=http://primary.example:11434/v1"
-    assert timing_line in outfile.getvalue()
-    assert timing_line in log_file.getvalue()
-    assert instance_line in outfile.getvalue()
-    assert instance_line in log_file.getvalue()
-    assert instance_line in capsys.readouterr().out
+    for text in (outfile.getvalue(), log_file.getvalue(), capsys.readouterr().out):
+        assert "plot_score=0.9500" in text
+        assert "Dauer=0.542s" in text
+        assert "url=http://primary.example:11434/v1" in text
